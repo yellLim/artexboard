@@ -99,3 +99,20 @@ def checklist_detail(request, pk):
     need(request, PERM)
     return TemplateResponse(request, 'reports/checklist.html', {
         'title': 'Checklist', 'c': get_object_or_404(Checklist, pk=pk), 'back': reverse('reports:checklists')})
+
+
+@member
+def checklist_delete(request, pk):
+    """Remove a saved checklist from the Publish page's choices. Reports made from it keep their own copy."""
+    need(request, PERM)
+    checklist = get_object_or_404(Checklist, pk=pk)
+    form = forms.Form(request.POST if request.method == 'POST' else None)
+    back = reverse('reports:checklist', args=[checklist.pk])
+    if request.method == 'POST' and form.is_valid():
+        name = checklist.name
+        checklist.delete()
+        messages.success(request, f'Deleted checklist {name}.')
+        return redirect('reports:checklists')
+    return form_page(request, form, 'Delete checklist', subject=checklist.name, back=back, submit='Delete checklist',
+                     danger=True, intro='It is no longer offered when publishing a report. Reports already published '
+                                        'from it keep their own copy of its items.')

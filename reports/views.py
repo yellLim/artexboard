@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 import hashlib
+import json
+import re
 
 from django import forms
 from django.db.models import Q
@@ -9,6 +11,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET
 
 from core.access import member, need
@@ -99,13 +102,30 @@ def inline_html(data):
     return response
 
 
+def _docx_name(report):
+    """'{client}_{site}_웹 취약점 점검 결과보고서.docx' from the inputs recorded with the report, or None when it has
+    no client or site name (a draft with placeholders)."""
+    try:
+        data = (report_dir(report.run.key, report.report_id) / 'report.json').read_bytes()
+        if hashlib.sha256(data).hexdigest() != (report.files or {}).get('report.json'):
+            return None
+        inputs = json.loads(data).get('inputs') or {}
+    except (ReportError, OSError, ValueError, AttributeError):
+        return None
+    parts = [re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', str(inputs.get(k) or '')).strip() for k in ('client_name', 'site_name')]
+    if not all(parts):
+        return None
+    return '_'.join(' '.join(p.split()) for p in parts) + '_웹 취약점 점검 결과보고서.docx'
+
+
 @require_GET
 @member
 def download(request, pk, name):
     """One rendered file as an attachment. The path comes from the Report row; name only selects a known file."""
     report, data = _file(request, pk, name)
     response = HttpResponse(data, content_type=CONTENT_TYPES[name])
-    response['Content-Disposition'] = f'attachment; filename="{report.run.key}-{report.report_id}-{name}"'
+    filename = (_docx_name(report) if name == 'report.docx' else None) or f'{report.run.key}-{report.report_id}-{name}'
+    response['Content-Disposition'] = content_disposition_header(True, filename)
     response['Content-Security-Policy'] = "default-src 'none'; sandbox"
     response['X-Content-Type-Options'] = 'nosniff'
     response['Cache-Control'] = 'no-store'

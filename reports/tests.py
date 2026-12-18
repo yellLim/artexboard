@@ -621,6 +621,9 @@ class DownloadTests(TempDataMixin, TestCase):
         r = self.client.get(self.url('report.docx'))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r['Content-Type'], CONTENT_TYPES['report.docx'])
+        from urllib.parse import quote
+        self.assertIn(quote('ACME_쇼핑몰_웹 취약점 점검 결과보고서.docx'), r['Content-Disposition'])
+        self.assertIn(self.report.report_id, self.client.get(self.url('report.md'))['Content-Disposition'])
         for bad in ('..', 'secret.txt', 'report.MD'):
             self.assertEqual(self.client.get(self.url(bad)).status_code, 404, bad)
         path = self.data_dir / 'reports' / self.report.run.key / self.report.report_id / 'report.md'
@@ -785,6 +788,11 @@ class ChecklistAdminTests(TestCase):
         self.assertEqual(same.status_code, 400)  # a saved checklist never changes: a new upload needs a new name
         self.assertContains(self.client.get(reverse('reports:checklist', args=[saved.pk])), 'set1')
         self.assertEqual(self.client.get(reverse('reports:checklists')).status_code, 200)
+        url = reverse('reports:checklist_delete', args=[saved.pk])
+        self.assertContains(self.client.get(url), 'Delete checklist')
+        self.assertEqual(Checklist.objects.count(), 1)  # asking does not delete
+        self.client.post(url)
+        self.assertEqual(Checklist.objects.count(), 0)
 
 
 class PublishFormTests(TestCase):

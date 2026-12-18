@@ -5,6 +5,7 @@
 {% block content %}
 <div class="page-header">
   <div><h1>{{ c.name }}</h1><p class="subtitle"><a href="{{ back }}">Checklists</a></p></div>
+  <div class="actions"><a class="btn light" href="{% url 'reports:checklist_delete' c.pk %}">Delete</a></div>
 </div>
 <section class="card">
   <table class="kv">

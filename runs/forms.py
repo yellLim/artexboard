@@ -84,19 +84,21 @@ class PublishForm(forms.Form):
 
     draft = forms.BooleanField(required=False, help_text='A draft skips the quality gate and the required inputs, '
                                                           'and is not audited.')
-    baseline = forms.CharField(required=False, help_text='Run key of an earlier run of the same engagement.')
+    baseline = forms.CharField(required=False, help_text='Optional. The run key of an earlier run of the same engagement '
+                                                         '(shown on the run page); the report then adds a section on '
+                                                         'what changed since it: new, fixed and changed findings.')
     site_name = forms.CharField(required=False, max_length=MAX_SITE_NAME, label='Site name',
                                 help_text='Shown on the cover and in the page header.')
     client_name = forms.CharField(required=False, max_length=MAX_SITE_NAME, label='Client',
                                   help_text='The customer’s name: on the cover with the site name and in the purpose.')
     client_logo = forms.FileField(required=False, label='Client logo',
                                   help_text='PNG or JPEG, up to 5 MiB. Placed 8.5 cm wide on the cover.')
-    performer_logo = forms.FileField(required=False, label='Performer logo',
+    performer_logo = forms.FileField(required=False, label='Company logo',
                                      help_text='PNG or JPEG, up to 5 MiB. Placed 6 cm wide on the cover. '
-                                               'It can differ from report to report.')
+                                               'Your own company (the performer), not the client. It can differ from report to report.')
     checklist = forms.ModelChoiceField(Checklist.objects.all(), required=False, label='Checklist',
-                                       help_text='The checklist this assessment was run against. Upload a new one '
-                                                 'under Reports → Checklists.')
+                                       help_text='The checklist this assessment was run against. To add one, upload a CSV '
+                                                 'under Reports → Checklists → Upload a checklist.')
     opinion = forms.CharField(required=False, label='Inspector opinion', max_length=MAX_OPINION,
                               widget=forms.Textarea(attrs={'rows': 8}))
 
