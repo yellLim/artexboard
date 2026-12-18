@@ -3,13 +3,17 @@
 
 from django.urls import path
 
-from . import template_views, views
+from . import checklist_views, template_views, views
 
 app_name = 'reports'
 
 urlpatterns = [
     path('', views.report_list, name='list'),
     path('classification/', template_views.classification, name='classification'),
+    path('checklists/', checklist_views.checklist_list, name='checklists'),
+    path('checklists/new/', checklist_views.checklist_add, name='checklist_new'),
+    path('checklists/template/<str:kind>/', checklist_views.checklist_template, name='checklist_template'),
+    path('checklists/<int:pk>/', checklist_views.checklist_detail, name='checklist'),
     path('templates/', template_views.template_list, name='templates'),
     path('templates/new/', template_views.template_edit, name='template_new'),
     path('templates/<str:tid>/', template_views.template_edit, name='template_edit'),

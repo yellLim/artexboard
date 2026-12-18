@@ -53,8 +53,11 @@ def paginate(request, items, per_page=PER_PAGE):
 
 
 def form_page(request, form, title, *, subject='', back='', intro='', quote='', quote_label='', submit='Save',
-              danger=False, facts=None, status=200):
-    """One form with the context the decision needs: what it acts on, and what it will do."""
-    return TemplateResponse(request, 'form_page.html', {
+              danger=False, facts=None, status=200, template='form_page.html', extra=None):
+    """One form with the context the decision needs: what it acts on, and what it will do. A form can set
+    `grouped`, the names of fields a custom template (with its own `extra` context) lays out itself."""
+    grouped = getattr(form, 'grouped', ())
+    return TemplateResponse(request, template, {
         'form': form, 'title': title, 'subject': subject, 'back': back, 'intro': intro, 'quote': quote,
-        'quote_label': quote_label, 'submit': submit, 'danger': danger, 'facts': facts or []}, status=status)
+        'quote_label': quote_label, 'submit': submit, 'danger': danger, 'facts': facts or [],
+        'fields': [f for f in form.visible_fields() if f.name not in grouped], **(extra or {})}, status=status)

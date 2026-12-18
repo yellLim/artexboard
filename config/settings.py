@@ -189,6 +189,14 @@ AUDIT_LOG = Path(env_str('ARTEXBOARD_AUDIT_LOG', str(DATA_DIR / 'audit.jsonl')))
 EVIDENCE_VERIFIER = env_str('ARTEXBOARD_EVIDENCE_VERIFIER')
 if EVIDENCE_VERIFIER and not Path(EVIDENCE_VERIFIER).is_absolute():
     raise ImproperlyConfigured('ARTEXBOARD_EVIDENCE_VERIFIER must be an absolute path.')
+
+# Time zone of dates printed in reports (the cover's inspection date).
+REPORT_TIME_ZONE = env_str('ARTEXBOARD_REPORT_TIME_ZONE', 'Asia/Seoul')
+
+# Report template directory (template.json plus report.md, report.html and/or report.docx); empty uses the built-in.
+REPORT_TEMPLATE_DIR = env_str('ARTEXBOARD_REPORT_TEMPLATE_DIR')
+if REPORT_TEMPLATE_DIR and not Path(REPORT_TEMPLATE_DIR).is_absolute():
+    raise ImproperlyConfigured('ARTEXBOARD_REPORT_TEMPLATE_DIR must be an absolute path.')
 # Sections of ARTEX's finding report a final report needs (see reports.snapshot.PARTS); empty requires none.
 REPORT_REQUIRED_SECTIONS = env_list('ARTEXBOARD_REPORT_REQUIRED_SECTIONS', ('evidence', 'reproduction', 'remediation'))
 # Who management commands act as; the pages use the signed-in user.

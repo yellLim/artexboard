@@ -24,6 +24,7 @@ from .render import ReportError, report_dir
 CONTENT_TYPES = {
     'report.md': 'text/markdown; charset=utf-8',
     'report.html': 'text/html; charset=utf-8',
+    'report.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'report.json': 'application/json',
     'manifest.json': 'application/json',
 }
@@ -41,7 +42,7 @@ class ReportFilters(Filters):
 
 def files(report):
     """The files to offer, in reading order; the manifest is always there."""
-    return [n for n in ('report.html', 'report.md', 'report.json') if n in (report.files or {})] + ['manifest.json']
+    return [n for n in ('report.html', 'report.docx', 'report.md', 'report.json') if n in (report.files or {})] + ['manifest.json']
 
 
 @member

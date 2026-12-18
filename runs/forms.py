@@ -5,6 +5,11 @@ from django import forms
 
 from artex.client import MAX_EXTEND_SECONDS, MAX_MESSAGE_RUNES, MAX_WAIVER_RUNES
 
+from reports.inputs import (
+    MAX_IMAGE_BYTES, MAX_OPINION, MAX_SITE_NAME, ReportInputs, missing_fields)
+from reports.models import Checklist
+from reports.snapshot import ReportError
+
 from .models import CheckProfile
 
 
@@ -75,13 +80,73 @@ class DecideForm(forms.Form):
 
 
 class PublishForm(forms.Form):
-    draft = forms.BooleanField(required=False, help_text='A draft skips the quality gate and is not audited.')
+    """A report's baseline and the inputs a person supplies for each report. A final report needs all of them."""
+
+    draft = forms.BooleanField(required=False, help_text='A draft skips the quality gate and the required inputs, '
+                                                          'and is not audited.')
     baseline = forms.CharField(required=False, help_text='Run key of an earlier run of the same engagement.')
+    site_name = forms.CharField(required=False, max_length=MAX_SITE_NAME, label='Site name',
+                                help_text='Shown on the cover and in the page header.')
+    client_name = forms.CharField(required=False, max_length=MAX_SITE_NAME, label='Client',
+                                  help_text='The customer’s name: on the cover with the site name and in the purpose.')
+    client_logo = forms.FileField(required=False, label='Client logo',
+                                  help_text='PNG or JPEG, up to 5 MiB. Placed 8.5 cm wide on the cover.')
+    performer_logo = forms.FileField(required=False, label='Performer logo',
+                                     help_text='PNG or JPEG, up to 5 MiB. Placed 6 cm wide on the cover. '
+                                               'It can differ from report to report.')
+    checklist = forms.ModelChoiceField(Checklist.objects.all(), required=False, label='Checklist',
+                                       help_text='The checklist this assessment was run against. Upload a new one '
+                                                 'under Reports → Checklists.')
+    opinion = forms.CharField(required=False, label='Inspector opinion', max_length=MAX_OPINION,
+                              widget=forms.Textarea(attrs={'rows': 8}))
+
     template = forms.ChoiceField(required=False, help_text='Add or edit templates under Reports, Templates.')
     summary = forms.CharField(required=False, max_length=8000, widget=forms.Textarea(attrs={'rows': 6}),
                               label='Executive summary', help_text='Shown at the top of the report, as plain text.')
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, findings=(), **kwargs):
         super().__init__(*args, **kwargs)
         from reports.render import available
         self.fields['template'].choices = available()
+        # For each finding the report will list: the checklist item it belongs to (a position in the chosen
+        # checklist; the page fills the choices in from the checklist picked above) and whether personal data of someone else leaked.
+        self.findings = list(findings)
+        self.grouped = set()
+        for n, f in enumerate(self.findings):
+            selected = self.data.get(f'item_{n}', '') if self.is_bound else ''
+            self.fields[f'item_{n}'] = forms.CharField(required=False, label=f['name'], widget=forms.Select(
+                choices=[('', '— choose —')], attrs={'class': 'ab-item', 'data-selected': selected}))
+            self.fields[f'leak_{n}'] = forms.BooleanField(required=False, label=f['name'])
+            self.grouped |= {f'item_{n}', f'leak_{n}'}
+
+    def finding_rows(self):
+        return [{'name': f['name'], 'severity': f['severity'], 'item': self[f'item_{n}'], 'leak': self[f'leak_{n}']}
+                for n, f in enumerate(self.findings)]
+
+    def clean(self):
+        d = super().clean()
+        choices = {}
+        checklist = d.get('checklist')
+        for n, f in enumerate(self.findings):
+            item, leak = d.get(f'item_{n}', ''), bool(d.get(f'leak_{n}'))
+            if not item:
+                continue
+            if not checklist or not item.isdigit() or int(item) >= len(checklist.items):
+                self.add_error(f'item_{n}', 'Choose one of the items of the chosen checklist.')
+                continue
+            choices[f['id']] = (int(item), leak)
+        if not d.get('draft') and checklist:
+            for n, f in enumerate(self.findings):
+                if f['id'] not in choices and not self.has_error(f'item_{n}'):
+                    self.add_error(f'item_{n}', 'A final report needs a checklist item for every finding.')
+        try:
+            d['inputs'] = ReportInputs(
+                site_name=d.get('site_name', ''), client_name=d.get('client_name', ''), opinion=d.get('opinion', ''),
+                checklist=checklist.data() if checklist else None, finding_choices=choices,
+                **{f: d[f].read(MAX_IMAGE_BYTES + 1) for f in ('client_logo', 'performer_logo') if d.get(f)})
+        except ReportError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+        if not d.get('draft'):
+            for field, label in missing_fields(d['inputs']):
+                self.add_error(field, f'A final report needs the {label.lower()}.')
+        return d

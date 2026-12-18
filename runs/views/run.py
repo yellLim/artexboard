@@ -323,20 +323,38 @@ def stop(request, pk):
                            'judges the task complete and winds it down. This cannot be undone from here.')
 
 
+def _report_findings(run):
+    """The findings a report of this run lists, for the per-finding choices on the Publish form."""
+    from reports.snapshot import ReportError, build
+    try:
+        return build(run)['findings']
+    except ReportError:
+        return []
+
+
+def _publish_context(form):
+    """What the Publish page needs: the findings with their fields, and each saved checklist's items, which the
+    page's script offers as the choices of each finding."""
+    from reports.models import Checklist
+    label = lambda i: ' · '.join(x for x in (i.get('category'), i.get('code'), i['name']) if x)
+    return {'finding_rows': form.finding_rows(),
+            'checklists': {str(c.pk): [label(i) for i in c.items] for c in Checklist.objects.all()}}
+
+
 @member
 def publish(request, pk):
     # A render error can quote the report data, so publishing needs the right to read runs as well.
     need(request, 'publish_report')
     need(request, 'view_run')
     run = get_object_or_404(Run, pk=pk)
-    form = PublishForm(request.POST or None)
+    form = PublishForm(request.POST or None, request.FILES or None, findings=_report_findings(run))
     if request.method == 'POST' and form.is_valid():
         from reports.publish import GateFailed, ReportError, publish as publish_report
         d = form.cleaned_data
         try:
             baseline = Run.objects.get(key=d['baseline']) if d['baseline'] else None
             from reports.render import chosen
-            rep, _ = publish_report(run, actor(request), draft=d['draft'], baseline=baseline,
+            rep, _ = publish_report(run, actor(request), draft=d['draft'], baseline=baseline, inputs=d['inputs'],
                                     template=chosen(d['template']), summary=d['summary'])
             messages.success(request, f'Published {rep.kind} report {rep.report_id}.')
             return redirect('reports:detail', rep.pk)
@@ -348,5 +366,8 @@ def publish(request, pk):
             fail(request, exc)
     return form_page(request, form, 'Publish a report', subject=f'Run {run.key}',
                      back=reverse('runs:detail', args=[run.pk]), submit='Publish report', facts=_facts(run),
+                     template='runs/publish.html', extra=_publish_context(form),
                      intro='A final report needs every finding to have verified, current evidence and the run '
-                           'to have ended with its guardrails intact. A draft skips those checks.')
+                           'to have ended with its guardrails intact, and the inputs below (site name, client, both '
+                           'logos, the checklist with an item for each finding, and the inspector opinion). A draft '
+                           'skips those checks and marks what is missing.')

@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Leelsey
 # SPDX-License-Identifier: MIT
 
-"""Render a snapshot into report.md, report.html and report.json, and write them with a manifest. Rendering is
-deterministic: the same snapshot and template always give the same bytes, and the manifest records both hashes.
+"""Render a snapshot into report.md, report.html, report.docx and report.json, and write them with a manifest.
+Rendering is deterministic: the same snapshot and template always give the same bytes, and the manifest records both
+hashes.
 
 Markdown renders with autoescape off and puts untrusted text through the code and fenced filters; HTML always
-renders with autoescape on and forbids every external load."""
+renders with autoescape on and forbids every external load; Word renders sandboxed with every value XML-escaped
+(see reports.docx)."""
 
 import fcntl
 import hashlib
@@ -25,12 +27,13 @@ from django.template.loader_tags import ExtendsNode, IncludeNode
 
 from runs.models import RUN_KEY
 
+from .docx import MAX_DOCX_BYTES, DocxReport, default_docx
 from .models import Report
 from .snapshot import ReportError
 from .templatetags.report_bounds import bound
 
 DEFAULT_ID = 'board-default'
-DEFAULT_VERSION = 2
+DEFAULT_VERSION = 4
 MAX_TEMPLATE_BYTES = 1 << 20
 TEMPLATE_ID = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}\Z')
 REPORT_ID = re.compile(r'^(final|draft)-[0-9a-f]{16}\Z')
@@ -38,7 +41,8 @@ DEFAULT_DIR = Path(__file__).resolve().parent / 'report_templates'
 FILTERS = 'reports.templatetags.report_filters'
 STRICT = 'reports.templatetags.report_strict'
 BOUNDS = 'reports.templatetags.report_bounds'
-FILES = ('report.md', 'report.html', 'report.json')
+FILES = ('report.md', 'report.html', 'report.docx', 'report.json')
+SOURCES = ('report.md', 'report.html', 'report.docx')
 
 
 class _Missing(str):
@@ -64,9 +68,9 @@ REFUSED_TAGS = (IncludeNode, ExtendsNode, URLNode, DebugNode, CsrfTokenNode, Now
 
 
 class ReportTemplate:
-    """A versioned pair of Markdown and HTML templates."""
+    """A versioned set of Markdown, HTML and Word templates."""
 
-    def __init__(self, id, version, md_source, html_source):
+    def __init__(self, id, version, md_source, html_source, docx_source=None):
         self.id, self.version = id, version
         self.sha256 = self.content_sha256(md_source, html_source)
         try:
@@ -77,6 +81,7 @@ class ReportTemplate:
             self.html = _engine(True).from_string(html_source)
         except TemplateSyntaxError as exc:
             raise ReportError(f'report template {id}: html: {exc}') from exc
+        self.docx = DocxReport(default_docx() if docx_source is None else docx_source, id)
         for label, compiled in (('markdown', self.md), ('html', self.html)):
             if any(compiled.nodelist.get_nodes_by_type(t) for t in REFUSED_TAGS):
                 raise ReportError(f'report template {id}: {label}: include, extends, url, debug, csrf_token, '
@@ -93,15 +98,20 @@ class ReportTemplate:
         return f'{self.id}@v{self.version}'
 
 
-def _read(directory, name):
+def _read_bytes(directory, name, limit):
     path = Path(directory) / name
     try:
         with open(path, 'rb') as f:
-            data = f.read(MAX_TEMPLATE_BYTES + 1)
+            data = f.read(limit + 1)
     except OSError as exc:
         raise ReportError(f'report template: cannot read {name}: {exc.strerror}') from exc
-    if len(data) > MAX_TEMPLATE_BYTES:
-        raise ReportError(f'report template: {name} exceeds {MAX_TEMPLATE_BYTES} bytes')
+    if len(data) > limit:
+        raise ReportError(f'report template: {name} exceeds {limit} bytes')
+    return data
+
+
+def _read(directory, name):
+    data = _read_bytes(directory, name, MAX_TEMPLATE_BYTES)
     try:
         return data.decode()
     except UnicodeDecodeError as exc:
@@ -114,7 +124,8 @@ def default_template():
 
 
 def load_template(directory):
-    """Read template.json ({"id": ..., "version": ...}), report.md and report.html from directory."""
+    """Read template.json ({"id": ..., "version": ...}) and at least one of report.md, report.html and report.docx
+    from directory. A file the directory does not have comes from the built-in template."""
     try:
         meta = json.loads(_read(directory, 'template.json'))
     except ValueError as exc:
@@ -122,7 +133,14 @@ def load_template(directory):
     if (not isinstance(meta, dict) or set(meta) != {'id', 'version'} or not isinstance(meta['id'], str)
             or not TEMPLATE_ID.match(meta['id']) or type(meta['version']) is not int or meta['version'] < 1):
         raise ReportError('report template: template.json needs exactly an id like my-template and a version >= 1')
-    return ReportTemplate(meta['id'], meta['version'], _read(directory, 'report.md'), _read(directory, 'report.html'))
+    present = [name for name in SOURCES if (Path(directory) / name).is_file()]
+    if not present:
+        raise ReportError('report template: the directory needs report.md, report.html or report.docx')
+    md = _read(directory if 'report.md' in present else DEFAULT_DIR, 'report.md')
+    html = _read(directory if 'report.html' in present else DEFAULT_DIR, 'report.html')
+    docx = _read_bytes(directory, 'report.docx', MAX_DOCX_BYTES) if 'report.docx' in present else None
+    template = ReportTemplate(meta['id'], meta['version'], md, html, docx)
+    return template
 
 
 def template_root():
@@ -219,7 +237,8 @@ def render(snapshot, template):
         raise ReportError(f'report template {template.name}: {type(exc).__name__}: {exc}') from exc
     if snapshot.draft:
         md, html = _marked(md, html)
-    return {'report.md': md.encode(), 'report.html': html.encode(), 'report.json': js.encode()}
+    docx = template.docx.render(snapshot, snapshot.data_sha256)
+    return {'report.md': md.encode(), 'report.html': html.encode(), 'report.docx': docx, 'report.json': js.encode()}
 
 
 DRAFT_MARK = 'DRAFT: not for release.'

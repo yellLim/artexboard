@@ -1,0 +1,31 @@
+{# SPDX-FileCopyrightText: 2026 Leelsey #}
+{# SPDX-License-Identifier: MIT #}
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+  <div><h1>{{ c.name }}</h1><p class="subtitle"><a href="{{ back }}">Checklists</a></p></div>
+</div>
+<section class="card">
+  <table class="kv">
+    <tr><th scope="row">Items</th><td>{{ c.items|length }}</td></tr>
+    <tr><th scope="row">SHA-256</th><td class="id">{{ c.sha256 }}</td></tr>
+    <tr><th scope="row">Uploaded by</th><td>{{ c.created_by }}</td></tr>
+  </table>
+</section>
+<section class="card">
+  <div class="table-wrap">
+  <table class="stack-sm">
+    <thead><tr><th scope="col">구분</th><th scope="col">항목명</th><th scope="col">설명</th><th scope="col">중요도</th></tr></thead>
+    <tbody>
+    {% for i in c.items %}
+    <tr>
+      <td data-label="구분">{{ i.category }} {{ i.code }}</td><td data-label="항목명">{{ i.name }}</td>
+      <td data-label="설명">{{ i.description }}</td><td data-label="중요도">{{ i.importance }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

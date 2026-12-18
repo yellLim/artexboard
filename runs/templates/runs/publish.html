@@ -1,0 +1,28 @@
+{# SPDX-FileCopyrightText: 2026 Leelsey #}
+{# SPDX-License-Identifier: MIT #}
+{% extends "form_page.html" %}
+{% load static %}
+
+{% block after_fields %}
+<h2>Findings in the report</h2>
+<p class="form-note muted small">For each finding, pick the checklist item it belongs to (the items of the checklist chosen above). An item chosen for several findings is numbered (1), (2) in the report.</p>
+<p class="form-note small"><strong>정보유출:</strong> 다른 사람의 개인정보가 유출되는 것이 확인된 취약점에만 체크하세요. 체크하면 보고서에 빨간색 <strong>취약</strong>으로, 체크하지 않으면 검정색 <strong>-</strong>로 표시됩니다.</p>
+{% if finding_rows %}
+<div class="table-wrap">
+<table class="stack-sm">
+  <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Checklist item</th><th scope="col">정보유출</th></tr></thead>
+  <tbody>
+  {% for row in finding_rows %}
+    <tr>
+      <td data-label="Finding">{{ row.name }}</td><td data-label="Severity">{{ row.severity }}</td>
+      <td data-label="Checklist item">{{ row.item.errors }}{{ row.item }}</td>
+      <td data-label="정보유출">{{ row.leak.errors }}{{ row.leak }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p class="muted">This run has no findings to list.</p>{% endif %}
+{{ checklists|json_script:"checklist-items" }}
+<script src="{% static 'js/publish.js' %}"></script>
+{% endblock %}

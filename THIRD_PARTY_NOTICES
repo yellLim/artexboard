@@ -22,6 +22,42 @@ Copyright (c) 2009-2015 Paul J. Davis <paul.joseph.davis@gmail.com>
 https://gunicorn.org/
 
 --------------------------------------------------------------------------------
+docxtpl 0.20.2 (Word report rendering, used unmodified as a library)
+License: LGPL-2.1-only
+Copyright (c) Eric Lapouyade
+https://github.com/elapouya/python-docx-template
+
+--------------------------------------------------------------------------------
+python-docx 1.2.0
+License: MIT
+Copyright (c) 2013 Steve Canny, https://github.com/scanny
+https://github.com/python-openxml/python-docx
+
+--------------------------------------------------------------------------------
+lxml 6.2.1
+License: BSD-3-Clause (bundled libxml2 and libxslt: MIT)
+Copyright (c) 2004 Infrae. All rights reserved.
+https://lxml.de/
+
+--------------------------------------------------------------------------------
+Jinja2 3.1.6
+License: BSD-3-Clause
+Copyright 2007 Pallets
+https://jinja.palletsprojects.com/
+
+--------------------------------------------------------------------------------
+MarkupSafe 3.0.4
+License: BSD-3-Clause
+Copyright 2010 Pallets
+https://markupsafe.palletsprojects.com/
+
+--------------------------------------------------------------------------------
+typing_extensions 4.16.0
+License: PSF-2.0
+Copyright (c) Python Software Foundation
+https://github.com/python/typing_extensions
+
+--------------------------------------------------------------------------------
 sqlparse 0.6.1
 License: BSD-3-Clause
 Copyright (c) 2016, Andi Albrecht <albrecht.andi@gmail.com>

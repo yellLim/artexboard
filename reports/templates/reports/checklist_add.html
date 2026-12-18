@@ -1,0 +1,26 @@
+{# SPDX-FileCopyrightText: 2026 Leelsey #}
+{# SPDX-License-Identifier: MIT #}
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+  <div><h1>{{ title }}</h1><p class="subtitle"><a href="{{ back }}">Checklists</a></p></div>
+</div>
+<div class="form-page">
+<section class="card">
+  <p><strong>CSV templates.</strong> Download one, fill it in (Excel is fine: save as CSV UTF-8), and upload it below. The first row holds the column titles; 항목명 and 설명 are needed. Use either 구분코드 or 구분, not both.</p>
+  <div class="list-inline">
+    <a class="btn light small" href="{% url 'reports:checklist_template' 'code' %}">Template with 구분코드</a>
+    <a class="btn light small" href="{% url 'reports:checklist_template' 'category' %}">Template with 구분</a>
+    <a class="btn light small" href="{% url 'reports:checklist_template' 'minimal' %}">Template with 항목명, 설명 only</a>
+  </div>
+</section>
+<section class="card">
+  <form method="post" class="stack" novalidate enctype="multipart/form-data">{% csrf_token %}
+    {% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    <div class="form-grid">{% for field in form.visible_fields %}{% include "partials/field.html" %}{% endfor %}</div>
+    <div class="actions"><button type="submit" class="btn">Save checklist</button><a class="btn light" href="{{ back }}">Cancel</a></div>
+  </form>
+</section>
+</div>
+{% endblock %}

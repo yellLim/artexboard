@@ -4,7 +4,7 @@
 {% load ui %}
 
 {% block content %}
-<div class="page-header"><div><h1>Reports</h1><p class="subtitle">Published from a run's page once its findings are triaged.</p></div>{% if perms.runs.publish_report %}<div class="actions"><a class="btn light" href="{% url 'reports:templates' %}">Templates</a></div>{% endif %}</div>
+<div class="page-header"><div><h1>Reports</h1><p class="subtitle">Published from a run's page once its findings are triaged.</p></div>{% if perms.runs.publish_report %}<div class="actions"><a class="btn light" href="{% url 'reports:checklists' %}">Checklists</a><a class="btn light" href="{% url 'reports:templates' %}">Templates</a></div>{% endif %}</div>
 {% include "partials/filters.html" %}
 <section class="card">
   <div class="table-wrap">

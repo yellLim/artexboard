@@ -4,9 +4,12 @@
 """Publish a run's report. A final report needs a passing quality gate and is recorded in the audit log; a draft
 renders anyway, marked as a draft."""
 
+from django.conf import settings
+
 from audit.log import Log
 from runs.models import Run
 
+from .inputs import ReportInputs, missing
 from .render import default_template, load_template, report_id, write
 from .snapshot import ReportError, build
 
@@ -17,17 +20,32 @@ class GateFailed(ReportError):
         super().__init__('the quality gate failed: ' + '; '.join(self.failures))
 
 
-def publish(run, actor, *, draft=False, baseline=None, template=None, template_dir=None, now=None, data_dir=None,
-            summary=''):
-    """Render and write a report for run as actor. Returns (report, snapshot); raises GateFailed for a final
-    report whose gate does not pass."""
+def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=None, template_dir=None, now=None,
+            data_dir=None, summary=''):
+    """Render and write a report for run as actor, with the person-supplied inputs (ReportInputs). A final report
+    needs every input; a draft shows the missing ones as placeholders. Returns (report, snapshot); raises GateFailed for
+    a final report whose gate does not pass."""
     if not actor:
         raise ReportError('report: an actor is required')
     if baseline is not None and baseline.pk == run.pk:
         raise ReportError('a run cannot be its own baseline')
     if template is None:
+        template_dir = template_dir or settings.REPORT_TEMPLATE_DIR
         template = load_template(template_dir) if template_dir else default_template()
+    inputs = inputs or ReportInputs()
     snap = build(run, baseline, summary)
+    snap['inputs'] = inputs.record()
+    if inputs.checklist:
+        snap['checklist'] = inputs.checklist.snapshot()
+    absent = [f'missing input: {label}' for label in missing(snap['inputs'])]
+    ids = {f['id'] for f in snap['findings']}
+    snap['choices'] = {k: v for k, v in inputs.choices().items() if k in ids}
+    unchosen = len(ids - snap['choices'].keys())
+    if unchosen:
+        absent.append(f'missing input: 발견된 취약점의 점검 항목 선택 ({unchosen}건)')
+    if absent:
+        snap['gate_failures'] = snap.gate + absent
+    snap.images = inputs.images()
     if snap.gate and not draft:
         raise GateFailed(snap.gate)
     snap.draft = draft

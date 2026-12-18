@@ -6,7 +6,7 @@
 {% block content %}
 <div class="page-header">
   <div><h1>Report templates</h1><p class="subtitle"><a href="{% url 'reports:list' %}">Reports</a></p></div>
-  <div class="actions"><a class="btn light" href="{% url 'reports:classification' %}">Classification</a><a class="btn" href="{% url 'reports:template_new' %}">New template</a></div>
+  <div class="actions"><a class="btn light" href="{% url 'reports:checklists' %}">Checklists</a><a class="btn light" href="{% url 'reports:classification' %}">Classification</a><a class="btn" href="{% url 'reports:template_new' %}">New template</a></div>
 </div>
 <section class="card">
   <p class="form-note muted small">Each template is a Markdown and an HTML Django template over the same report data. HTML is always escaped, untrusted text in Markdown must go through <code>code</code> or <code>fenced</code>, a variable the data lacks is an error, and nothing can be included or loaded. A new template starts as a copy of the built-in one. Saving and deleting are audited.</p>

@@ -1,13 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Leelsey
 # SPDX-License-Identifier: MIT
 
+import io
 import json
 import os
+import re
+import zipfile
 import stat
+import struct
 import tempfile
+import zlib
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from docx import Document
+from docx.shared import Pt
 from django.contrib.auth.models import Permission, User
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -17,12 +25,16 @@ from runs.models import CheckProfile, EvidencePackage, Finding, FindingRevision,
 
 from .classify import classify, valid_cwe, valid_owasp
 from .cvss import CVSSError, cvss_rating, cvss_score
+from . import docx as docx_module
+from .checklist import ChecklistData, parse_csv
+from .inputs import ReportInputs
 from .models import Report
 from .publish import GateFailed, publish
 from .render import default_template, load_template, render, report_id
 from .snapshot import PARTS, ReportError, build, parts, sections
 from .render import ReportTemplate
 from .templatetags.report_filters import md_block, md_code
+from .views import CONTENT_TYPES
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 FULL_REPORT = '## Evidence\nseen\n## Reproduction steps\n1. send\n## Remediation\nfix it\n'
@@ -190,6 +202,11 @@ class SnapshotTests(TestCase):
         self.assertIn('````text\n```\n<img src=x onerror=alert(1)>\n```\n````', md)
         self.assertTrue(md.startswith('# Security assessment report'))
         self.assertTrue(html.startswith('<!DOCTYPE html>'))
+        doc = Document(io.BytesIO(files['report.docx']))
+        self.assertIn('1.1. <script>alert(1)</script> [x](javascript:1)', [p.text for p in doc.paragraphs])
+        xml = zipfile.ZipFile(io.BytesIO(files['report.docx'])).read('word/document.xml').decode()
+        self.assertNotIn('<script>', xml)
+        self.assertNotIn('<b>', xml)
 
 
 class PartsTests(TestCase):
@@ -236,13 +253,13 @@ class PublishTests(TempDataMixin, TestCase):
     def test_final_publish(self):
         run = make_run()
         make_finding(run, '1', 'high', 'confirmed', 1, True)
-        report, snap = publish(run, 'alice')
+        report, snap = publish(run, 'alice', inputs=full_for(run))
         self.assertEqual(report.kind, 'final')
         run.refresh_from_db()
         self.assertEqual(run.state, Run.State.REPORTED)
         directory = self.data_dir / 'reports' / run.key / report.report_id
         self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700)
-        for name in ('report.md', 'report.html', 'report.json', 'manifest.json'):
+        for name in ('report.md', 'report.html', 'report.docx', 'report.json', 'manifest.json'):
             self.assertEqual(stat.S_IMODE(os.stat(directory / name).st_mode), 0o600, name)
         manifest = json.loads((directory / 'manifest.json').read_text())
         self.assertEqual(manifest['data_sha256'], snap.data_sha256)
@@ -250,7 +267,7 @@ class PublishTests(TempDataMixin, TestCase):
         self.assertEqual(manifest['generated_by'], 'alice')
         self.assertEqual([(e['action'], e['phase']) for e in read_tail()],
                          [('report.publish', 'ok'), ('report.publish', 'attempt')])
-        again, _ = publish(run, 'alice')
+        again, _ = publish(run, 'alice', inputs=full_for(run))
         self.assertEqual(again.pk, report.pk)
         self.assertEqual(Report.objects.count(), 1)
 
@@ -258,10 +275,10 @@ class PublishTests(TempDataMixin, TestCase):
         run = make_run(state=Run.State.ACTIVE)
         make_finding(run, '1', 'high', 'confirmed', 1, False)
         with self.assertRaises(GateFailed) as cm:
-            publish(run, 'alice')
+            publish(run, 'alice', inputs=full_for(run))
         self.assertEqual(len(cm.exception.failures), 2)
         self.assertFalse(Report.objects.exists())
-        report, _ = publish(run, 'alice', draft=True)
+        report, _ = publish(run, 'alice', draft=True, inputs=full_for(run))
         self.assertEqual(report.kind, 'draft')
         self.assertEqual(len(report.gate_failures), 2)
         run.refresh_from_db()
@@ -282,7 +299,7 @@ class PublishTests(TempDataMixin, TestCase):
         (d / 'report.html').write_text('<h1>{{ run.engagement }}</h1>{% for f in findings %}{{ f.name }}{% endfor %}')
         run = make_run()
         make_finding(run, '1', 'high', 'confirmed', 1, True, name='<i>x</i>')
-        report, _ = publish(run, 'alice', template_dir=d)
+        report, _ = publish(run, 'alice', inputs=full_for(run), template_dir=d)
         self.assertEqual(report.template, 'short@v2')
         html = (self.data_dir / 'reports' / run.key / report.report_id / 'report.html').read_text()
         self.assertEqual(html, '<h1>acme</h1>&lt;i&gt;x&lt;/i&gt;')
@@ -292,7 +309,283 @@ class PublishTests(TempDataMixin, TestCase):
         (d / 'template.json').write_text('{"id": "ok", "version": 1}')
         (d / 'report.html').write_text('{% include "/etc/passwd" %}')
         with self.assertRaises(ReportError):
-            publish(run, 'alice', template_dir=d)
+            publish(run, 'alice', inputs=full_for(run), template_dir=d)
+
+
+def docx_bytes(*lines, header=None, body_style_pt=None):
+    """A Word template made of one paragraph per line."""
+    doc = Document()
+    if body_style_pt:
+        # A template with its own idea of a style the code defines: the code's definition must win.
+        doc.styles.add_style('Artexboard Body', 1).font.size = Pt(body_style_pt)
+    for line in lines:
+        doc.add_paragraph(line)
+    if header:
+        doc.sections[0].header.paragraphs[0].text = header
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def png_bytes(w=40, h=10):
+    """A solid PNG of w x h pixels."""
+    raw = b''.join(b'\x00' + b'\x20\x40\x80' * w for _ in range(h))
+
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+ITEMS = [{'code': 'WEB-SER001', 'name': 'SQL Injection', 'description': 'o SQL 질의 점검', 'importance': '5'},
+         {'code': 'WEB-FIN001', 'name': '[전자금융] 거래 인증수단 검증', 'description': 'o 인증수단 점검', 'importance': '4'}]
+FULL = ReportInputs(checklist=ChecklistData('점검기준', tuple(ITEMS)), site_name='쇼핑몰', client_name='ACME', client_logo=png_bytes(100, 10), performer_logo=png_bytes(30, 10),
+                    opinion='조치를 권고합니다.')
+
+
+def full_for(run):
+    """FULL, with a checklist item and an information-leak choice chosen for every finding of the run."""
+    return replace(FULL, finding_choices={f['id']: (0, False) for f in build(run)['findings']})
+
+
+def docx_texts(data):
+    return [p.text for p in Document(io.BytesIO(data)).paragraphs]
+
+
+def docx_media(data):
+    return sorted(n for n in zipfile.ZipFile(io.BytesIO(data)).namelist() if n.startswith('word/media/'))
+
+
+class DocxTests(TempDataMixin, TestCase):
+    def template_dir(self, data):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / 'template.json').write_text('{"id": "corp", "version": 1}')
+        (d / 'report.docx').write_bytes(data)
+        return d
+
+    def rendered(self, report, name='report.docx'):
+        return (self.data_dir / 'reports' / report.run.key / report.report_id / name).read_bytes()
+
+    def test_default_is_deterministic(self):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, report='## PoC\n```\ncode {_{ x }_}\n```')
+        a, b = render(build(run), default_template()), render(build(run), default_template())
+        self.assertEqual(a['report.docx'], b['report.docx'])
+        z = zipfile.ZipFile(io.BytesIO(a['report.docx']))
+        self.assertEqual({i.date_time for i in z.infolist()}, {(1980, 1, 1, 0, 0, 0)})
+        doc = Document(io.BytesIO(a['report.docx']))
+        texts = [(p.style.name, p.text) for p in doc.paragraphs]
+        self.assertIn(('Artexboard Heading 3', '1.1. f1'), texts)
+        self.assertIn(('toc 3', '1.1. f1'), texts)
+        self.assertIn(('Artexboard Heading 1', 'IV. 점검결과 상세'), texts)
+        self.assertIn(('Artexboard Code', 'code {_{ x }_}'), [(p.style.name, p.text) for t in doc.tables for c in t._cells for p in c.paragraphs])
+        self.assertEqual(doc.sections[0].page_width, Document(io.BytesIO(a['report.docx'])).sections[0].page_width)
+
+    def test_custom_template_places_blocks_with_code_styles(self):
+        data = docx_bytes('Customer: {{ run.engagement }}', '{%p for f in findings %}',
+                          '{{p blocks.finding[loop.index0] }}', '{%p endfor %}', 'Total: {{ findings|length }}',
+                          header='Run {{ run.key }}', body_style_pt=30)
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, name='a & <b>', summary='one\ntwo')
+        make_finding(run, '2', 'low', 'confirmed', 1, True)
+        report, _ = publish(run, 'alice', inputs=full_for(run), template_dir=self.template_dir(data))
+        self.assertEqual(report.template, 'corp@v1')
+        self.assertIn('report.docx', report.files)
+        # report.md and report.html come from the built-in template.
+        self.assertTrue(self.rendered(report, 'report.md').startswith(b'# Security assessment report'))
+        doc = Document(io.BytesIO(self.rendered(report)))
+        texts = [p.text for p in doc.paragraphs]
+        self.assertEqual(texts[0], 'Customer: acme')
+        self.assertIn('2.1. a & <b>', texts)
+        self.assertIn('2.2. f2', texts)
+        self.assertIn('one\ntwo', texts)
+        self.assertEqual(texts[-1], 'Total: 2')
+        self.assertEqual(doc.sections[0].header.paragraphs[0].text, 'Run abcdef0123456789')
+        self.assertEqual(doc.styles['Artexboard Body'].font.size, Pt(10))
+        self.assertEqual(len([s for s in doc.styles if s.name == 'Artexboard Body']), 1)
+
+    def test_template_errors(self):
+        run = make_run()
+        for lines in (('{{ run.engagment }}',), ('{{ run.__class__.__mro__ }}',)):
+            with self.assertRaises(ReportError, msg=lines):
+                publish(run, 'alice', inputs=full_for(run), template_dir=self.template_dir(docx_bytes(*lines)))
+        with self.assertRaises(ReportError):
+            load_template(self.template_dir(docx_bytes('{% for f in findings %}')))
+        with self.assertRaises(ReportError):
+            load_template(self.template_dir(b'not a zip'))
+        self.assertFalse(Report.objects.exists())
+        # Optional data is empty rather than an error.
+        report, _ = publish(run, 'alice', inputs=full_for(run), template_dir=self.template_dir(docx_bytes(
+            '{%p if changes %}', 'x', '{%p endif %}', 'n={{ excluded|length }}')))
+        self.assertEqual([p.text for p in Document(io.BytesIO(self.rendered(report))).paragraphs], ['n=0'])
+
+    def test_cover_with_inputs(self):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True)
+        report, snap = publish(run, 'alice', inputs=full_for(run))
+        self.assertEqual(snap['inputs']['site_name'], '쇼핑몰')
+        self.assertEqual(len(snap['inputs']['client_logo']), 64)
+        data = self.rendered(report)
+        # Two logos on the cover, two more in the page header (which has its own document part).
+        self.assertEqual(len(docx_media(data)), 2)
+        z = zipfile.ZipFile(io.BytesIO(data))
+        self.assertEqual(sum(1 for n in z.namelist() if n.startswith('word/header') and n.endswith('.xml')
+                             and b'<w:drawing>' in z.read(n)), 1)
+        xml = z.read('word/document.xml').decode()
+        header = ''.join(z.read(n).decode() for n in z.namelist() if n.startswith('word/header'))
+        self.assertIn('ACME', xml)
+        self.assertIn('쇼핑몰', header)
+        # The inspector's opinion is kept with the report data but is not printed in the Word report.
+        self.assertNotIn('조치를 권고합니다.', xml)
+        self.assertIn('취약점 점검 결과보고서', xml)
+        self.assertNotIn('필요]', xml)
+        # A wide logo keeps the slot width (8.5 cm, 0.85 cm high); a taller one is held to the slot height (1.6 cm).
+        self.assertIn('cx="3060000" cy="306000"', xml)
+        tall, _ = publish(run, 'alice', draft=True, inputs=ReportInputs(client_logo=png_bytes(10, 40)))
+        self.assertIn('cy="576000"', zipfile.ZipFile(io.BytesIO(self.rendered(tall))).read('word/document.xml').decode())
+        # Inputs are part of the data: changing one gives another report.
+        other, _ = publish(run, 'alice', inputs=ReportInputs(finding_choices=full_for(run).finding_choices, checklist=FULL.checklist, site_name='Other', client_name='c', opinion='x', client_logo=png_bytes(1, 1), performer_logo=png_bytes(1, 1)))
+        self.assertNotEqual(other.report_id, report.report_id)
+
+    def test_missing_inputs_are_marked(self):
+        run = make_run()
+        with self.assertRaises(GateFailed) as cm:
+            publish(run, 'alice')
+        self.assertEqual(len(cm.exception.failures), 6)
+        self.assertEqual(run.state, Run.State.INGESTED)
+        report, snap = publish(run, 'alice', draft=True)
+        self.assertEqual(snap['inputs'], {'site_name': '', 'client_name': '', 'opinion': '', 'checklist': '', 'client_logo': '',
+                                         'performer_logo': ''})
+        self.assertEqual(len(report.gate_failures), 6)
+        data = self.rendered(report)
+        self.assertEqual(docx_media(data), [])
+        xml = zipfile.ZipFile(io.BytesIO(data)).read('word/document.xml').decode()
+        for label in ('[입력 필요] 사이트 이름', '[이미지 필요] 고객사 로고', '[이미지 필요] 수행사 로고', '[입력 필요] 고객사', '[입력 필요] 점검 기준'):
+            self.assertIn(label, xml)
+        # In a template's own text, {{ inputs.site_name }} gives the value or the marked placeholder.
+        Run.objects.filter(pk=run.pk).update(created_at=datetime(2026, 12, 14, 16, 30, tzinfo=UTC),
+                                             finished_at=datetime(2026, 12, 15, 1, 0, tzinfo=UTC))
+        run.refresh_from_db()
+        d = self.template_dir(docx_bytes('Site: {{ inputs.site_name }} ({{ inspection_date }})'))
+        report, _ = publish(run, 'alice', draft=True, template_dir=d)
+        # The month the run ended, in the report time zone (Asia/Seoul): 01:00 UTC on 15 Dec is 10:00 there.
+        self.assertEqual(docx_texts(self.rendered(report)), ['Site: [입력 필요] 사이트 이름 (2026. 12)'])
+        report, _ = publish(run, 'alice', draft=True, template_dir=d, inputs=ReportInputs(site_name='a & <b>'))
+        self.assertEqual(docx_texts(self.rendered(report)), ['Site: a & <b> (2026. 12)'])
+
+    def test_cover_name_is_one_line_or_two(self):
+        run = make_run()
+        short, _ = publish(run, 'alice', draft=True, inputs=ReportInputs(client_name='ACME', site_name='쇼핑몰'))
+        lines = [t for t in docx_texts(self.rendered(short)) if t]
+        self.assertEqual(lines[:2], ['ACME 쇼핑몰', '취약점 점검 결과보고서'])
+        long_site = '온라인 통합 쇼핑몰 및 고객 포털'
+        long, _ = publish(run, 'alice', draft=True, inputs=ReportInputs(client_name='ACME', site_name=long_site))
+        lines = [t for t in docx_texts(self.rendered(long)) if t]
+        self.assertEqual(lines[:3], ['ACME', long_site, '취약점 점검 결과보고서'])
+
+    def test_target_table_has_a_row_per_url_and_fits_widths(self):
+        run = make_run()
+        report, _ = publish(run, 'alice', inputs=full_for(run))
+        doc = Document(io.BytesIO(self.rendered(report)))
+        table = next(t for t in doc.tables if t.rows[0].cells[0].text == 'No')
+        self.assertEqual([c.text for c in table.rows[0].cells], ['No', '구분', '대상', 'URL', '점검일정', '비고'])
+        self.assertEqual(len(table.rows), 2)
+        widths = [int(g.get(f'{{{docx_module.W}}}w')) for g in table._tbl.tblGrid]
+        self.assertEqual(sum(widths), docx_module.TEXT_WIDTH)
+        # A usual URL gets the room its text needs, so the row stays one line.
+        long = [['1', '', 'ACME 쇼핑몰', 'https://shop.example.test', '2026.12.15 ~ 2026.12.15', '']]
+        w = docx_module._fit_columns(['No', '구분', '대상', 'URL', '점검일정', '비고'], long, {0: 560, 1: 700, 5: 900})
+        self.assertEqual(sum(w), docx_module.TEXT_WIDTH)
+        self.assertGreaterEqual(w[3], round(docx_module._em(long[0][3]) * 200))
+
+    def test_detail_names_the_finding_and_leaves_out_excluded_ones(self):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, name='SQLi one')
+        make_finding(run, '2', 'low', 'false_positive', 1, True, name='Noise')
+        report, snap = publish(run, 'alice', draft=True, inputs=full_for(run))
+        self.assertTrue(snap['excluded'])
+        doc = Document(io.BytesIO(self.rendered(report)))
+        text = '\n'.join(p.text for t in doc.tables for c in t._cells for p in c.paragraphs)
+        self.assertIn(f'(ARTEX Finding {snap["findings"][0]["id"]})', text)
+        self.assertNotIn('제외된', '\n'.join(p.text for p in doc.paragraphs))
+        self.assertNotIn('Noise', text)
+
+    def test_summary_page(self):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, name='SQLi one')
+        make_finding(run, '2', 'low', 'confirmed', 1, True, name='SQLi two')
+        make_finding(run, '3', 'low', 'confirmed', 1, True, name='XSS')
+        ids = [f['id'] for f in build(run)['findings']]
+        choices = {ids[0]: (1, True), ids[1]: (1, False)}  # the first two share a checklist item; the third has none
+        inputs = replace(FULL, finding_choices=choices)
+        report, snap = publish(run, 'alice', draft=True, inputs=inputs)
+        self.assertEqual(snap['choices'][ids[0]], {'item': 1, 'leak': True})
+        self.assertTrue(any('1건' in g for g in report.gate_failures))
+        doc = Document(io.BytesIO(self.rendered(report)))
+        table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상')
+        self.assertEqual([c.text for c in table.rows[0].cells],
+                         ['대상', '위험도', '발견된 취약점', '설명', '정보유출'])
+        cells = [[c.text for c in r.cells] for r in table.rows[1:]]
+        item = ITEMS[1]['name']
+        self.assertEqual([c[2] for c in cells[:3]], [f'{item} (1)', f'{item} (2)', '[입력 필요] 점검 항목 선택'])
+        self.assertEqual([c[1] for c in cells[:2]], ['High', 'Low'])
+        self.assertEqual([c[4] for c in cells[:3]], ['취약', '-', '-'])
+        self.assertEqual(len(cells), 3)  # no total row
+        # A final report needs a choice for every finding.
+        with self.assertRaises(GateFailed):
+            publish(run, 'alice', inputs=inputs)
+        texts = [p.text for p in doc.paragraphs]
+        self.assertIn('『쇼핑몰』 웹 취약점 점검 결과 총 1개 항목에서 3개의 취약점이 발견됨.', texts)
+        with self.assertRaises(ReportError):
+            ReportInputs(checklist=FULL.checklist, finding_choices={'1': (5, '노출')})
+        with self.assertRaises(ReportError):
+            ReportInputs(finding_choices={'1': (0, 'maybe')})
+
+    def test_chapters_start_on_a_new_page_and_checklist_table(self):
+        run = make_run()
+        report, snap = publish(run, 'alice', inputs=full_for(run))
+        z = zipfile.ZipFile(io.BytesIO(self.rendered(report)))
+        self.assertIn('<w:pageBreakBefore/>', z.read('word/styles.xml').decode())
+        doc = Document(io.BytesIO(z.read('word/document.xml') and self.rendered(report)))
+        texts = [p.text for p in doc.paragraphs]
+        self.assertIn('취약점 점검기준 웹 2개 항목을 기준으로 수행함', [t.replace('•\t', '') for t in texts])
+        table = next(t for t in doc.tables if t.rows[0].cells[0].text == '순서')
+        self.assertEqual([c.text for c in table.rows[1].cells],
+                         ['1', 'WEB-SER001', 'SQL Injection', 'o SQL 질의 점검', '5'])
+        self.assertEqual(snap['checklist']['name'], '점검기준')
+        self.assertEqual(snap['inputs']['checklist'], FULL.checklist.sha256())
+        target = next(t for t in doc.tables if t.rows[0].cells[0].text == 'No')
+        self.assertEqual(target.rows[1].cells[1].text, 'WEB')
+
+    def test_bad_inputs(self):
+        for bad in (b'GIF89a', b'\x89PNG\r\n\x1a\nbroken', b'x' * (6 << 20)):
+            with self.assertRaises(ReportError):
+                ReportInputs(client_logo=bad)
+        with self.assertRaises(ReportError):
+            ReportInputs(site_name='x' * 201)
+        self.assertEqual(ReportInputs(site_name=' a\nb\u202e ').site_name, 'a·b·')
+
+    def test_performer_logo_is_not_a_template_default(self):
+        d = self.template_dir(docx_bytes('{{p blocks.cover }}'))
+        (d / 'performer-logo.png').write_bytes(png_bytes())
+        report, snap = publish(make_run(), 'alice', draft=True, template_dir=d)
+        self.assertEqual(snap['inputs']['performer_logo'], '')
+        self.assertEqual(docx_media(self.rendered(report)), [])
+
+    def test_inspection_month_uses_the_end(self):
+        run = make_run()
+        Run.objects.filter(pk=run.pk).update(created_at=datetime(2026, 11, 30, 1, 0, tzinfo=UTC),
+                                             finished_at=datetime(2026, 12, 1, 1, 0, tzinfo=UTC))
+        run.refresh_from_db()
+        d = self.template_dir(docx_bytes('{{ inspection_date }}'))
+        report, _ = publish(run, 'alice', draft=True, template_dir=d)
+        self.assertEqual(docx_texts(self.rendered(report)), ['2026. 12'])
+
+    def test_template_dir_setting(self):
+        run = make_run()
+        with override_settings(REPORT_TEMPLATE_DIR=str(self.template_dir(docx_bytes('{{ run.engagement }}')))):
+            report, _ = publish(run, 'alice', inputs=full_for(run))
+        self.assertEqual(report.template, 'corp@v1')
 
 
 class DownloadTests(TempDataMixin, TestCase):
@@ -300,7 +593,7 @@ class DownloadTests(TempDataMixin, TestCase):
         super().setUp()
         run = make_run()
         make_finding(run, '1', 'high', 'confirmed', 1, True)
-        self.report, _ = publish(run, 'alice')
+        self.report, _ = publish(run, 'alice', inputs=full_for(run))
         self.user = User.objects.create_user('staff', is_staff=True)
 
     def url(self, name):
@@ -323,6 +616,9 @@ class DownloadTests(TempDataMixin, TestCase):
         self.assertTrue(r['Content-Disposition'].startswith('attachment;'))
         self.assertIn('sandbox', r['Content-Security-Policy'])
         self.assertEqual(self.client.get(self.url('manifest.json')).status_code, 200)
+        r = self.client.get(self.url('report.docx'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r['Content-Type'], CONTENT_TYPES['report.docx'])
         for bad in ('..', 'secret.txt', 'report.MD'):
             self.assertEqual(self.client.get(self.url(bad)).status_code, 404, bad)
         path = self.data_dir / 'reports' / self.report.run.key / self.report.report_id / 'report.md'
@@ -386,3 +682,139 @@ class StrictTemplateTests(TestCase):
         snap = build(run, baseline=base)
         snap.draft = True
         render(snap, default_template())
+
+
+class ChecklistTests(TestCase):
+    CSV = '순서,구분코드,항목명,설명,중요도\n1,WEB-A,"SQL, Injection",o 설명,5\n2,WEB-B,XSS,o 설명 2,4\n'
+
+    def test_parse(self):
+        items, left_out = parse_csv(self.CSV.encode('utf-8-sig'))
+        self.assertEqual(left_out, ['순서'])
+        self.assertEqual([i['code'] for i in items], ['WEB-A', 'WEB-B'])
+        self.assertEqual(items[0], {'code': 'WEB-A', 'name': 'SQL, Injection', 'description': 'o 설명',
+                                    'importance': '5'})
+        self.assertEqual(parse_csv(self.CSV.encode('cp949')), (items, left_out))
+        # Column order is free.
+        reordered = '중요도,설명,항목명,구분코드\n5,d,n,C1\n'
+        self.assertEqual(parse_csv(reordered.encode())[0], [{'code': 'C1', 'name': 'n', 'description': 'd',
+                                                              'importance': '5'}])
+
+    def test_the_column_sets_seen_so_far(self):
+        for head, row, expected in (
+                ('구분코드,항목명,설명,중요도', 'A,n,d,5', {'code': 'A', 'name': 'n', 'description': 'd', 'importance': '5'}),
+                ('구분,항목명,설명', 'WEB,n,d', {'category': 'WEB', 'name': 'n', 'description': 'd'}),
+                ('항목명,설명', 'n,d', {'name': 'n', 'description': 'd'}),
+                # A column nobody asked for is left out.
+                ('구분,항목명,설명,비고', 'W,n,d,x', {'category': 'W', 'name': 'n', 'description': 'd'})):
+            items, _ = parse_csv(f'{head}\n{row}\n'.encode())
+            self.assertEqual(items, [expected], head)
+
+    def test_importance_goes_by_other_names(self):
+        self.assertEqual(parse_csv('항목명,설명,위험도\nn,d,높음\n'.encode())[0][0]['importance'], '높음')
+        items, left_out = parse_csv('항목명,설명,평가\nn,d,높음\n'.encode())
+        self.assertEqual((items[0].get('importance'), left_out), (None, ['평가']))
+        items, left_out = parse_csv('항목명,설명,평가\nn,d,높음\n'.encode(), importance_column='평가')
+        self.assertEqual((items[0]['importance'], left_out), ('높음', []))
+        with self.assertRaises(ReportError):
+            parse_csv('항목명,설명\nn,d\n'.encode(), importance_column='평가')
+
+    def table_text(self, *lines):
+        items, _ = parse_csv('\n'.join(lines).encode())
+        xml = docx_module.checklist_table(items)
+        return xml, re.findall(r'<w:t[^>]*>([^<]*)</w:t>', xml.split('</w:tr>')[0])
+
+    def test_table_has_the_columns_the_file_has(self):
+        self.assertEqual(self.table_text('구분,항목명,설명,중요도', 'W,n,d,5')[1][-5:],
+                         ['순서', '구분', '항목명', '설명', '중요도'])
+        self.assertEqual(self.table_text('구분코드,항목명,설명', 'A,n,d')[1][-4:], ['순서', '구분코드', '항목명', '설명'])
+        self.assertEqual(self.table_text('항목명,설명', 'n,d')[1][-3:], ['순서', '항목명', '설명'])
+
+    def test_same_category_in_a_row_is_merged(self):
+        xml, _ = self.table_text('구분,항목명,설명', 'W,a,d', 'W,b,d', 'X,c,d', 'W,e,d', ',f,d')
+        self.assertEqual(xml.count('<w:vMerge w:val="restart"/>'), 3)  # W, X, then W again
+        self.assertEqual(xml.count('<w:vMerge/>'), 1)  # only the second W joins the first
+
+    def test_parse_errors(self):
+        for bad in (b'', b'a,b\n1,2\n', b'\xff\xfe\x00', '구분코드,항목명,설명,중요도\nA,n,d\n'.encode(),
+                    '항목명,설명,중요도,위험도\nn,d,5,5\n'.encode(), '구분,구분코드,항목명,설명\nW,A,n,d\n'.encode(), b'\xed\x95\xad\xeb\xaa\xa9\xeb\xaa\x85\n',
+                    '구분코드,항목명,설명,중요도\nA,n,d,5\nA,m,e,5\n'.encode(),
+                    '구분코드,항목명,설명,중요도\nA,,d,5\n'.encode(), '구분코드,항목명,설명,중요도\n'.encode(),
+                    b'x' * ((1 << 20) + 1)):
+            with self.assertRaises(ReportError, msg=bad[:30]):
+                parse_csv(bad)
+
+    def test_hash_depends_on_content(self):
+        a = ChecklistData('x', tuple(ITEMS))
+        b = ChecklistData('y', tuple(ITEMS[:1]))
+        self.assertNotEqual(a.sha256(), b.sha256())
+        self.assertEqual(a.sha256(), ChecklistData('other name', tuple(ITEMS)).sha256())
+
+
+class ChecklistAdminTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser('boss', password='x')
+        self.client.force_login(self.user)
+
+    def test_templates_parse_and_download(self):
+        for kind in ('code', 'category', 'minimal'):
+            r = self.client.get(reverse('reports:checklist_template', args=[kind]))
+            self.assertEqual(r.status_code, 200, kind)
+            self.assertTrue(r.content.startswith(b'\xef\xbb\xbf'))
+            items, left_out = parse_csv(r.content)
+            self.assertEqual((len(items) >= 2, left_out), (True, []), kind)
+        self.assertEqual(self.client.get(reverse('reports:checklist_template', args=['x'])).status_code, 404)
+        self.assertContains(self.client.get(reverse('reports:checklist_new')), 'Template with 구분코드')
+
+    def test_upload_saves_an_immutable_set(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import Checklist
+        data = '구분,항목명,설명,비고\nW,n,d,x\n'.encode()
+        r = self.client.post(reverse('reports:checklist_new'),
+                             {'name': 'set1', 'csv': SimpleUploadedFile('c.csv', data)}, follow=True)
+        self.assertContains(r, 'Columns left out: 비고')
+        saved = Checklist.objects.get()
+        self.assertEqual((saved.items, saved.created_by), ([{'category': 'W', 'name': 'n', 'description': 'd'}], 'boss'))
+        self.assertEqual(saved.sha256, saved.data().sha256())
+        bad = SimpleUploadedFile('c.csv', b'a,b\n1,2\n')
+        r = self.client.post(reverse('reports:checklist_new'), {'name': 'set2', 'csv': bad})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(Checklist.objects.count(), 1)
+        same = self.client.post(reverse('reports:checklist_new'), {'name': 'set1', 'csv': SimpleUploadedFile('c.csv', data)})
+        self.assertEqual(same.status_code, 400)  # a saved checklist never changes: a new upload needs a new name
+        self.assertContains(self.client.get(reverse('reports:checklist', args=[saved.pk])), 'set1')
+        self.assertEqual(self.client.get(reverse('reports:checklists')).status_code, 200)
+
+
+class PublishFormTests(TestCase):
+    FINDINGS = [{'id': 'a', 'name': 'First', 'severity': 'high'}, {'id': 'b', 'name': 'Second', 'severity': 'low'}]
+
+    def setUp(self):
+        from .models import Checklist
+        data = ChecklistData('set', tuple(ITEMS))
+        self.cl = Checklist.objects.create(name='set', items=list(data.items), sha256=data.sha256(), created_by='x')
+
+    def form(self, **post):
+        from runs.forms import PublishForm
+        base = {'site_name': 's', 'client_name': 'c', 'opinion': 'o', 'checklist': self.cl.pk}
+        return PublishForm({**base, **post}, {'client_logo': self.upload(), 'performer_logo': self.upload()},
+                           findings=self.FINDINGS)
+
+    def upload(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return SimpleUploadedFile('l.png', png_bytes())
+
+    def test_final_needs_a_choice_for_every_finding(self):
+        form = self.form(item_0='1', leak_0='on')
+        self.assertFalse(form.is_valid())
+        self.assertIn('item_1', form.errors)
+        self.assertNotIn('item_0', form.errors)
+        self.assertTrue(self.form(item_0='1', leak_0='on', item_1='0').is_valid())
+
+    def test_choices_reach_the_inputs_and_are_checked(self):
+        form = self.form(item_0='1', leak_0='on', item_1='0')
+        self.assertTrue(form.is_valid())
+        self.assertEqual(form.cleaned_data['inputs'].finding_choices, {'a': (1, True), 'b': (0, False)})
+        self.assertIn('item_0', self.form(item_0='9', leak_0='on', item_1='0').errors)
+        self.assertIn('item_0', self.form(item_1='0').errors)  # a final report needs every item
+        # A draft needs none of them.
+        self.assertTrue(self.form(draft='on').is_valid())

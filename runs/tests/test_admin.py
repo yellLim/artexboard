@@ -5,6 +5,7 @@ import json
 from unittest import mock
 
 from django.contrib.auth.models import Permission, User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
 from artex.fake import activity_dict, pending_dict
@@ -34,6 +35,28 @@ class AdminTests(FakeArtexTestCase):
                            ('runs:findings', []), ('runs:profiles', []),
                            ('scheduler:list', []), ('reports:list', [])):
             self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 200, name)
+
+    def test_publish_form_needs_inputs_for_a_final_report(self):
+        run = self.start()
+        url = reverse('runs:publish', args=[run.pk])
+        r = self.client.post(url, {'baseline': ''})
+        self.assertEqual(r.status_code, 200)
+        for field in ('site_name', 'client_name', 'client_logo', 'performer_logo', 'opinion', 'checklist'):
+            self.assertIn(field, r.context['form'].errors)
+        self.assertEqual(r.context['form'].errors.keys() & {'baseline', 'draft'}, set())
+        bad = SimpleUploadedFile('logo.png', b'not an image')
+        r = self.client.post(url, {'draft': 'on', 'client_logo': bad})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.context['form'].non_field_errors())
+
+    def test_publish_page_shows_the_finding_choices(self):
+        run = self.start()
+        r = self.client.get(reverse('runs:publish', args=[run.pk]))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'enctype="multipart/form-data"')
+        self.assertContains(r, 'name="site_name"')
+        self.assertContains(r, 'checklist-items')
+        self.assertContains(r, 'js/publish.js')
 
     def test_start_run(self):
         key = self.client.get(reverse('runs:start')).context['form'].initial['run_key']

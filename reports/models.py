@@ -31,3 +31,23 @@ class Report(models.Model):
 
     def __str__(self):
         return f'{self.run.key}/{self.report_id}'
+
+
+class Checklist(models.Model):
+    """A saved assessment checklist (see reports.checklist). Never edited: upload a new set under a new name."""
+
+    name = models.CharField(max_length=120, unique=True)
+    items = models.JSONField(default=list)
+    sha256 = models.CharField(max_length=64)
+    created_by = models.CharField(max_length=150)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return f'{self.name} ({len(self.items)})'
+
+    def data(self):
+        from .checklist import ChecklistData
+        return ChecklistData(self.name, tuple(self.items))
