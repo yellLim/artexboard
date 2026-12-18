@@ -57,7 +57,8 @@ class ReportInputs:
             raise ReportError(f'inspector opinion exceeds {MAX_OPINION} characters')
         chosen = {}
         for fid, (item, leak) in (self.finding_choices or {}).items():
-            if type(item) is not int or item < 0 or (self.checklist and item >= len(self.checklist.items)):
+            if item is not None and (type(item) is not int or item < 0
+                                     or (self.checklist and item >= len(self.checklist.items))):
                 raise ReportError(f'finding {fid}: not an item of the checklist')
             if type(leak) is not bool:
                 raise ReportError(f'finding {fid}: the information leak must be true or false')

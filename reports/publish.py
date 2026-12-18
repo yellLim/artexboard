@@ -70,9 +70,6 @@ def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=Non
     absent = [f'missing input: {label}' for label in missing(snap['inputs'])]
     ids = {f['id'] for f in snap['findings']}
     snap['choices'] = {k: v for k, v in inputs.choices().items() if k in ids}
-    unchosen = len(ids - snap['choices'].keys())
-    if unchosen:
-        absent.append(f'missing input: 발견된 취약점의 점검 항목 선택 ({unchosen}건)')
     if absent:
         snap['gate_failures'] = snap.gate + absent
     snap.images = inputs.images()

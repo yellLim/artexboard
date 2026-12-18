@@ -12,7 +12,7 @@
     document.querySelectorAll('select.ab-item').forEach(function (select) {
       var wanted = select.value || select.dataset.selected || '';
       select.innerHTML = '';
-      select.add(new Option('— choose —', ''));
+      select.add(new Option('기타', ''));
       labels.forEach(function (text, i) { select.add(new Option(text, String(i))); });
       select.value = wanted;
     });

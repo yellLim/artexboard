@@ -369,5 +369,5 @@ def publish(request, pk):
                      template='runs/publish.html', extra=_publish_context(form),
                      intro='A final report needs every finding to have verified, current evidence and the run '
                            'to have ended with its guardrails intact, and the inputs below (site name, client, both '
-                           'logos, the checklist with an item for each finding, and the inspector opinion). A draft '
+                           'logos, the checklist and the inspector opinion). A draft '
                            'skips those checks and marks what is missing.')

@@ -117,7 +117,7 @@ class PublishForm(forms.Form):
         for n, f in enumerate(self.findings):
             selected = self.data.get(f'item_{n}', '') if self.is_bound else ''
             self.fields[f'item_{n}'] = forms.CharField(required=False, label=f['name'], widget=forms.Select(
-                choices=[('', '— choose —')], attrs={'class': 'ab-item', 'data-selected': selected}))
+                choices=[('', '기타')], attrs={'class': 'ab-item', 'data-selected': selected}))
             self.fields[f'leak_{n}'] = forms.BooleanField(required=False, label=f['name'])
             self.grouped |= {f'item_{n}', f'leak_{n}'}
 
@@ -131,16 +131,11 @@ class PublishForm(forms.Form):
         checklist = d.get('checklist')
         for n, f in enumerate(self.findings):
             item, leak = d.get(f'item_{n}', ''), bool(d.get(f'leak_{n}'))
-            if not item:
-                continue
-            if not checklist or not item.isdigit() or int(item) >= len(checklist.items):
+            if item and (not checklist or not item.isdigit() or int(item) >= len(checklist.items)):
                 self.add_error(f'item_{n}', 'Choose one of the items of the chosen checklist.')
                 continue
-            choices[f['id']] = (int(item), leak)
-        if not d.get('draft') and checklist:
-            for n, f in enumerate(self.findings):
-                if f['id'] not in choices and not self.has_error(f'item_{n}'):
-                    self.add_error(f'item_{n}', 'A final report needs a checklist item for every finding.')
+            # A finding with no checklist item is listed as 기타.
+            choices[f['id']] = (int(item) if item else None, leak)
         try:
             d['inputs'] = ReportInputs(
                 site_name=d.get('site_name', ''), client_name=d.get('client_name', ''), opinion=d.get('opinion', ''),

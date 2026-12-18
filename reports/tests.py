@@ -203,7 +203,9 @@ class SnapshotTests(TestCase):
         self.assertTrue(md.startswith('# Security assessment report'))
         self.assertTrue(html.startswith('<!DOCTYPE html>'))
         doc = Document(io.BytesIO(files['report.docx']))
-        self.assertIn('1.1. <script>alert(1)</script> [x](javascript:1)', [p.text for p in doc.paragraphs])
+        self.assertIn('1.1. 기타', [p.text for p in doc.paragraphs])
+        self.assertIn('<script>alert(1)</script> [x](javascript:1)',
+                      [p.text for tb in doc.tables for c in tb._cells for p in c.paragraphs])  # the name, as text
         xml = zipfile.ZipFile(io.BytesIO(files['report.docx'])).read('word/document.xml').decode()
         self.assertNotIn('<script>', xml)
         self.assertNotIn('<b>', xml)
@@ -375,8 +377,8 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertEqual({i.date_time for i in z.infolist()}, {(1980, 1, 1, 0, 0, 0)})
         doc = Document(io.BytesIO(a['report.docx']))
         texts = [(p.style.name, p.text) for p in doc.paragraphs]
-        self.assertIn(('Artexboard Heading 3', '1.1. f1'), texts)
-        self.assertIn(('toc 3', '1.1. f1'), texts)
+        self.assertIn(('Artexboard Heading 3', '1.1. 기타'), texts)
+        self.assertIn(('toc 3', '1.1. 기타'), texts)
         self.assertIn(('Artexboard Heading 1', 'IV. 점검결과 상세'), texts)
         self.assertIn(('Artexboard Code', 'code {_{ x }_}'), [(p.style.name, p.text) for t in doc.tables for c in t._cells for p in c.paragraphs])
         self.assertEqual(doc.sections[0].page_width, Document(io.BytesIO(a['report.docx'])).sections[0].page_width)
@@ -546,20 +548,17 @@ class DocxTests(TempDataMixin, TestCase):
         inputs = replace(FULL, finding_choices=choices)
         report, snap = publish(run, 'alice', draft=True, inputs=inputs)
         self.assertEqual(snap['choices'][ids[0]], {'item': 1, 'leak': True})
-        self.assertTrue(any('1건' in g for g in report.gate_failures))
+        self.assertFalse(any('점검 항목' in g for g in report.gate_failures))  # no item is not a gate failure
         doc = Document(io.BytesIO(self.rendered(report)))
         table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상')
         self.assertEqual([c.text for c in table.rows[0].cells],
                          ['대상', '위험도', '발견된 취약점', '설명', '정보유출'])
         cells = [[c.text for c in r.cells] for r in table.rows[1:]]
         item = ITEMS[1]['name']
-        self.assertEqual([c[2] for c in cells[:3]], [f'{item} (1)', f'{item} (2)', '[입력 필요] 점검 항목 선택'])
+        self.assertEqual([c[2] for c in cells[:3]], [f'{item} (1)', f'{item} (2)', '기타'])
         self.assertEqual([c[1] for c in cells[:2]], ['High', 'Low'])
         self.assertEqual([c[4] for c in cells[:3]], ['취약', '-', '-'])
         self.assertEqual(len(cells), 3)  # no total row
-        # A final report needs a choice for every finding.
-        with self.assertRaises(GateFailed):
-            publish(run, 'alice', inputs=inputs)
         texts = [p.text for p in doc.paragraphs]
         self.assertIn('『쇼핑몰』 웹 취약점 점검 결과 총 1개 항목에서 3개의 취약점이 발견됨.', texts)
         with self.assertRaises(ReportError):
@@ -837,18 +836,15 @@ class PublishFormTests(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         return SimpleUploadedFile('l.png', png_bytes())
 
-    def test_final_needs_a_choice_for_every_finding(self):
+    def test_a_finding_without_an_item_is_listed_as_other(self):
         form = self.form(item_0='1', leak_0='on')
-        self.assertFalse(form.is_valid())
-        self.assertIn('item_1', form.errors)
-        self.assertNotIn('item_0', form.errors)
-        self.assertTrue(self.form(item_0='1', leak_0='on', item_1='0').is_valid())
+        self.assertTrue(form.is_valid())
+        self.assertEqual(form.cleaned_data['inputs'].finding_choices, {'a': (1, True), 'b': (None, False)})
 
     def test_choices_reach_the_inputs_and_are_checked(self):
         form = self.form(item_0='1', leak_0='on', item_1='0')
         self.assertTrue(form.is_valid())
         self.assertEqual(form.cleaned_data['inputs'].finding_choices, {'a': (1, True), 'b': (0, False)})
         self.assertIn('item_0', self.form(item_0='9', leak_0='on', item_1='0').errors)
-        self.assertIn('item_0', self.form(item_1='0').errors)  # a final report needs every item
         # A draft needs none of them.
         self.assertTrue(self.form(draft='on').is_valid())

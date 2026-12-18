@@ -386,7 +386,7 @@ def followup_rows(s):
     rows = []
     for key, result in (('new', 'new'), ('persisting', 'open'), ('resolved', 'fixed')):
         for ref in ch[key]:
-            rows.append([items.get(ref['id']) if key != 'resolved' else ref.get('item'), ref['severity'], ref['name'],
+            rows.append([(items.get(ref['id']) or OTHER) if key != 'resolved' else ref.get('item'), ref['severity'], ref['name'],
                          result])
     # An item several rows share is numbered (1), (2), as in [표 3].
     bases = [r[0] for r in rows]
@@ -452,27 +452,27 @@ def summary_text(s):
                     _underlined(f'{len(s["findings"])}개의 취약점'), _run('이 발견됨.')))
 
 
+OTHER = '기타'  # what a finding is listed under when no checklist item was chosen for it
+
+
 def finding_items(s):
     """For each finding, the name of the checklist item the person chose for it, or None."""
     cl, choices = s.get('checklist'), s.get('choices') or {}
     out = []
     for f in s['findings']:
         c = choices.get(f['id'])
-        item = cl['items'][c['item']] if cl and c and c['item'] < len(cl['items']) else None
+        item = cl['items'][c['item']] if cl and c and c['item'] is not None and c['item'] < len(cl['items']) else None
         out.append(item['name'] if item else None)
     return out
 
 
 def finding_labels(s):
-    """For each finding, the checklist item the person chose for it, or None. The name of an item chosen for
+    """For each finding, the checklist item the person chose for it, or 기타 when none. The name of an item chosen for
     several findings of the report gets (1), (2) and so on after it, in the order of the findings."""
-    bases = finding_items(s)
+    bases = [base or OTHER for base in finding_items(s)]
     seen = {}
     labels = []
     for base in bases:
-        if base is None:
-            labels.append(None)
-            continue
         seen[base] = seen.get(base, 0) + 1
         labels.append(f'{base} ({seen[base]})' if bases.count(base) > 1 else base)
     return labels
@@ -509,7 +509,7 @@ def summary_table(s):
     for i, (f, label) in enumerate(zip(s['findings'], labels)):
         cells = {
             'target': (site, 'restart') if i == 0 else ('', 'cont'),
-            'item': _run(label) if label else _needed_run('finding_item'),
+            'item': _run(label),
             'severity': (_bold(f['severity'].capitalize() if f['severity'] else '–'), '', severity_colour(f['severity'])),
             'description': _run(f['name']),
             'leak': leak_cell(choices.get(f['id'])),
@@ -651,7 +651,7 @@ TWIPS_PER_CM = 1440 / 2.54
 
 
 # Per-finding choices: they are not in the snapshot's inputs, but a missing one is marked the same way.
-CHOICE_LABELS = {'finding_item': ('점검 항목 선택', 'choice')}
+CHOICE_LABELS = {}
 
 
 def _needed_label(field):
@@ -969,7 +969,7 @@ def finding_table(f, item=None, task=''):
     styles = ['ABTableHead', 'ABTableCentre', 'ABTableText', 'ABTableText', 'ABTableText']
     severity = f['severity'].capitalize() if f['severity'] else '-'
     rows = [
-        [head('취약점 명'), (text((_run(item) if item else _needed_run('finding_item'))
+        [head('취약점 명'), (text(_run(item or OTHER)
                     + _run(f'\n[ARTEX task {task} / finding {f["id"]}]', f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
           ('span', 2)), head('위험도'),
          centre(_run(severity, '<w:b/><w:color w:val="C00000"/>'))],
