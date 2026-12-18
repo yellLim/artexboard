@@ -340,7 +340,7 @@ def png_bytes(w=40, h=10):
 
 
 ITEMS = [{'code': 'WEB-SER001', 'name': 'SQL Injection', 'description': 'o SQL 질의 점검', 'importance': '5'},
-         {'code': 'WEB-FIN001', 'name': '[전자금융] 거래 인증수단 검증', 'description': 'o 인증수단 점검', 'importance': '4'}]
+         {'code': 'WEB-002', 'name': 'Authentication check', 'description': 'o 인증수단 점검', 'importance': '4'}]
 FULL = ReportInputs(checklist=ChecklistData('점검기준', tuple(ITEMS)), site_name='쇼핑몰', client_name='ACME', client_logo=png_bytes(100, 10), performer_logo=png_bytes(30, 10),
                     opinion='조치를 권고합니다.')
 
