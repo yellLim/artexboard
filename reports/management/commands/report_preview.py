@@ -3,7 +3,10 @@
 
 """Render a report from sample data, for working on report templates.
 
-The sample (reports/samples/*.json) holds ARTEX API responses. They are served by the fake ARTEX and go through the
+The sample (--sample FILE, default reports/samples/shop-api.json, which this repository does not ship) is a JSON
+file with the keys 'inputs' (the person-supplied report inputs, image and CSV paths relative to the file), 'target'
+(base_url, root_domain, engagement), 'artex' (task, goals, findings, retests, outcome: ARTEX API responses) and
+'triage'. The ARTEX responses are served by the fake ARTEX and go through the
 real submit, sync, ingest, triage and publish code, so the preview shows what a real run would give. Everything runs
 in a throwaway in-memory database and temporary data directory: the configured database, ARTEX and data/ are never
 touched."""
