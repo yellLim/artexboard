@@ -900,7 +900,7 @@ def finding_table(f, item=None, task=''):
     severity = f['severity'].capitalize() if f['severity'] else '-'
     rows = [
         [head('취약점 명'), (text((_run(item) if item else _needed_run('finding_item'))
-                    + _run(f'\n[ARTEX task {task} / finding {f["id"]}]', f'<w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
+                    + _run(f'\n[ARTEX task {task} / finding {f["id"]}]', f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
           ('span', 2)), head('위험도'),
          centre(_run(severity, '<w:b/><w:color w:val="C00000"/>'))],
         [head('설명'), (text(_run(f['name'])), ('span', 4))],
