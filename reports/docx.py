@@ -372,7 +372,7 @@ def _underlined(text):
 
 
 def _summary_heading():
-    return _para('ABDash', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _run('  요약'))
+    return _para('ABDash', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _run('  총평'))
 
 
 def followup_rows(s):
@@ -400,7 +400,7 @@ def followup_rows(s):
     return out
 
 
-FOLLOWUP = {'new': ('취약', 'C00000'), 'open': ('미조치', 'C00000'), 'fixed': ('조치완료', '0070C0')}
+FOLLOWUP = {'new': ('취약', 'C00000'), 'open': ('미조치', 'E26B0A'), 'fixed': ('조치완료', '0070C0')}
 
 
 def followup_table(s):
@@ -427,10 +427,18 @@ def followup(s):
     """V. 이행점검 결과 under '1. 요약': the severity counts of the compared findings, then [표 4]."""
     levels = ('critical', 'high', 'medium', 'low')
     counts = {k: 0 for k in levels}
-    for _, severity, _, _ in followup_rows(s):
-        if severity in counts:
+    rows = followup_rows(s)
+    for _, severity, _, result in rows:
+        if result != 'fixed' and severity in counts:  # the counts are of what is still vulnerable
             counts[severity] += 1
-    return summary(s, counts) + _summary_heading() + followup_table(s)
+    site, _ = _input_runs(s, 'site_name')
+    new = sum(1 for r in rows if r[3] == 'new')
+    fixed = sum(1 for r in rows if r[3] == 'fixed')
+    sentence = [_run('『'), site, _run('』의 이전 취약점 점검 대비 ')]
+    if new:
+        sentence += [_underlined(f'{new}건의 신규 취약점'), _run('이 발견되었으며, ')]
+    sentence += [_underlined(f'{fixed}건'), _run('이 이행조치 되었음.')]
+    return (summary(s, counts) + _summary_heading() + _para('ABBody', *sentence) + followup_table(s))
 
 
 def summary_text(s):
