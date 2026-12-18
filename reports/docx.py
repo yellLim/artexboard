@@ -407,7 +407,7 @@ def followup_table(s):
     """[표 4]: like [표 3], with 점검결과 in place of 정보유출: 취약 for a finding that is new since the baseline,
     미조치 for one that is still there and 조치완료 for one that has been fixed."""
     site, _ = _input_runs(s, 'site_name')
-    widths = [1300, 1000, 2500, 0, 1150]
+    widths = [1300, 1000, 2500, 0, 900]  # 점검결과 is narrow so that the two text columns get the room
     widths[3] = TEXT_WIDTH - sum(widths)
     styles = ['ABTableCentre', 'ABTableHeadWhite', 'ABTableCentre', 'ABTableText', 'ABTableCentre']
     body = []
@@ -419,7 +419,7 @@ def followup_table(s):
                      _run(word, f'<w:b/><w:color w:val="{colour}"/>')])
     if not body:
         body.append([(site, 'restart'), _run('–'), _run('–'), _run('비교할 취약점이 없습니다.'), _run('-')])
-    return _grid_table('[표 4] 요약', ['대상', '위험도', '발견된 취약점', '설명', '점검결과'], body, widths, styles,
+    return _grid_table('[표 4] 요약', ['대상', '위험도', '발견된 취약점', '설명', '점검\n결과'], body, widths, styles,
                        heavy_bottom=True)
 
 
@@ -1098,6 +1098,10 @@ def _grid_table(caption, heads, rows, widths, styles, heavy_bottom=False):
     line = lambda side: f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="{BORDER}"/>'
     closing = f'<w:bottom w:val="single" w:sz="12" w:space="0" w:color="{ACCENT}"/>' if heavy_bottom else line('bottom')
     grid = ''.join(f'<w:gridCol w:w="{w}"/>' for w in widths)
+    # Word needs a paragraph after a table. After one that closes its page's content it is a hairline, so a table that
+    # fills the page does not push an empty paragraph, and an empty page, after it.
+    after = _para('ABTableText', extra_ppr='<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>'
+                  ) if heavy_bottom else _para('ABTableText')
     return (_para('ABCaption', _run(caption))
             + f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblInd w:w="100" w:type="dxa"/>'
             f'<w:tblBorders><w:left w:val="nil"/><w:right w:val="nil"/>{closing}{line("insideH")}'
@@ -1106,7 +1110,7 @@ def _grid_table(caption, heads, rows, widths, styles, heavy_bottom=False):
             '<w:right w:w="100" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0420" w:firstRow="1" w:lastRow="0" '
             'w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>'
             f'<w:tblGrid>{grid}</w:tblGrid><w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>{head}</w:tr>'
-            f'{body}</w:tbl>' + _para('ABTableText'))
+            f'{body}</w:tbl>' + after)
 
 
 def target_table(s):

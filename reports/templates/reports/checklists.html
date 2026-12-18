@@ -11,18 +11,17 @@
 <section class="card">
   <p class="form-note muted small">The checks a Word report lists in its table, and the items each finding is assigned to. A saved checklist never changes; the Publish page picks one and the report keeps a copy.</p>
   <div class="table-wrap">
-  <table class="stack-sm">
-    <thead><tr><th scope="col">Name</th><th scope="col">Items</th><th scope="col">Uploaded</th><th scope="col"></th></tr></thead>
+  <table class="stack-sm table-centered">
+    <thead><tr><th scope="col">Name</th><th scope="col">Items</th><th scope="col">Uploaded</th></tr></thead>
     <tbody>
     {% for c in rows %}
     <tr>
       <td data-label="Name"><a class="id" href="{% url 'reports:checklist' c.pk %}">{{ c.name }}</a></td>
       <td data-label="Items">{{ c.items|length }}</td>
       <td data-label="Uploaded">{{ c.created_at|ago }}<div class="muted small">{{ c.created_by }}</div></td>
-      <td><a class="btn light small" href="{% url 'reports:checklist_delete' c.pk %}">Delete</a></td>
     </tr>
     {% empty %}
-    <tr><td colspan="4" class="empty">No checklists yet.</td></tr>
+    <tr><td colspan="3" class="empty">No checklists yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>

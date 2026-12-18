@@ -524,8 +524,8 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertIn(('Artexboard Heading 1', 'V. 이행점검 결과'), [(p.style.name, p.text) for p in doc.paragraphs])
         self.assertIn(('toc 1', 'V. 이행점검 결과'), [(p.style.name, p.text) for p in doc.paragraphs])
         self.assertNotIn('이전 점검', '\n'.join(p.text for p in doc.paragraphs))
-        table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상' and t.rows[0].cells[-1].text == '점검결과')
-        self.assertEqual([c.text for c in table.rows[0].cells], ['대상', '위험도', '발견된 취약점', '설명', '점검결과'])
+        table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상' and t.rows[0].cells[-1].text == '점검\n결과')
+        self.assertEqual([c.text for c in table.rows[0].cells], ['대상', '위험도', '발견된 취약점', '설명', '점검\n결과'])
         results = sorted((r.cells[3].text, r.cells[4].text) for r in table.rows[1:])
         self.assertEqual(results, [('fresh', '취약'), ('gone', '조치\n완료'), ('kept', '미조치')])
         texts = [p.text for p in doc.paragraphs]

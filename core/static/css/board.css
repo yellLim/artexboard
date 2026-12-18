@@ -99,3 +99,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent, inhe
 .transcript-entry { border-bottom: 1px solid var(--line, #ddd); padding: 6px 0; }
 .transcript-entry.error .summary { color: var(--danger, #b00020); }
 .transcript-entry details pre { max-height: 24rem; }
+
+/* A list whose cells are all centred, and a note above a table that needs room. */
+.table-centered th, .table-centered td { text-align: center; }
+.card > .form-note + .table-wrap { margin-top: 12px; }
