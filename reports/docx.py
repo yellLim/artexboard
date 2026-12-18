@@ -887,7 +887,7 @@ def target_info(s):
                       for r in rows) + '</w:tbl>' + _para('ABTableText'))
 
 
-def finding_table(f, item=None):
+def finding_table(f, item=None, task=''):
     """One finding as ARTEX reported it: name and whether it is verified, description, the URLs and parameters,
     the steps to reproduce it and the remediation."""
     # The last two columns, 위험도 and its value, are as wide together as the 파라미터 column below.
@@ -900,7 +900,7 @@ def finding_table(f, item=None):
     severity = f['severity'].capitalize() if f['severity'] else '-'
     rows = [
         [head('취약점 명'), (text((_run(item) if item else _needed_run('finding_item'))
-                    + _run(f'  (ARTEX Finding {f["id"]})', f'<w:color w:val="7F7F7F"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
+                    + _run(f'\ntask {task} / finding {f["id"]}', f'<w:color w:val="2E75B6"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
           ('span', 2)), head('위험도'),
          centre(_run(severity, '<w:b/><w:color w:val="C00000"/>'))],
         [head('설명'), (text(_run(f['name'])), ('span', 4))],
@@ -933,7 +933,7 @@ def detail(s):
     for i, (f, label) in enumerate(zip(s['findings'], detail_labels(s)), start=1):
         # The first finding follows the target table; each later one starts a page.
         out.append(_para('ABHeading3', _run(f'1.{i}. {label}'), extra_ppr='<w:pageBreakBefore/>' if i > 1 else ''))
-        out.append(finding_table(f, items[i - 1]))
+        out.append(finding_table(f, items[i - 1], s['run'].get('task_id', '')))
     if not s['findings']:
         out.append(_para('ABBody', _run('점검 결과 확인된 취약점이 없습니다.')))
     return ''.join(out)
@@ -1158,7 +1158,6 @@ def blocks(s, data_sha256, images=None, part=None):
     if b['changes']:
         report += [heading(2, f'{more}. 이전 점검({s["changes"]["baseline"]}) 대비 변경'), b['changes']]
         more += 1
-    report += [b['trust'], b['provenance']]
     b['report'] = ''.join(report)
     b['toc'] = toc(heads, b['draft_notice'])
     out = {k: Block(v) for k, v in b.items()}
