@@ -400,7 +400,7 @@ def followup_rows(s):
     return out
 
 
-FOLLOWUP = {'new': ('취약', 'C00000'), 'open': ('미조치', 'E26B0A'), 'fixed': ('조치완료', '0070C0')}
+FOLLOWUP = {'new': ('취약', 'C00000'), 'open': ('미조치', 'E26B0A'), 'fixed': ('조치\n완료', '0070C0')}
 
 
 def followup_table(s):

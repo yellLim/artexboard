@@ -527,7 +527,7 @@ class DocxTests(TempDataMixin, TestCase):
         table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상' and t.rows[0].cells[-1].text == '점검결과')
         self.assertEqual([c.text for c in table.rows[0].cells], ['대상', '위험도', '발견된 취약점', '설명', '점검결과'])
         results = sorted((r.cells[3].text, r.cells[4].text) for r in table.rows[1:])
-        self.assertEqual(results, [('fresh', '취약'), ('gone', '조치완료'), ('kept', '미조치')])
+        self.assertEqual(results, [('fresh', '취약'), ('gone', '조치\n완료'), ('kept', '미조치')])
         texts = [p.text for p in doc.paragraphs]
         self.assertIn('『쇼핑몰』의 이전 취약점 점검 대비 1건의 신규 취약점이 발견되었으며, 1건이 이행조치 되었음.', texts)
         counts = next(t for t in doc.tables if t.rows[0].cells[0].text == 'Critical' and t.rows[1].cells[-1].text == '2')
