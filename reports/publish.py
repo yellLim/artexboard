@@ -4,14 +4,42 @@
 """Publish a run's report. A final report needs a passing quality gate and is recorded in the audit log; a draft
 renders anyway, marked as a draft."""
 
+import hashlib
+import json
+
 from django.conf import settings
 
 from audit.log import Log
 from runs.models import Run
 
 from .inputs import ReportInputs, missing
-from .render import default_template, load_template, report_id, write
+from .models import Report
+from .render import default_template, load_template, report_dir, report_id, write
 from .snapshot import ReportError, build
+
+
+def _name_resolved(snap, baseline):
+    """Give each finding resolved since the baseline the checklist item it was assigned to in the baseline's newest
+    report that has one, so the follow-up table can name it like the others."""
+    items = {}
+    for report in Report.objects.filter(run=baseline).order_by('-generated_at'):
+        try:
+            data = (report_dir(baseline.key, report.report_id) / 'report.json').read_bytes()
+            if hashlib.sha256(data).hexdigest() != (report.files or {}).get('report.json'):
+                continue
+            old = json.loads(data)
+        except (ReportError, OSError, ValueError):
+            continue
+        checklist, choices = old.get('checklist'), old.get('choices') or {}
+        if not (checklist and choices):
+            continue
+        for fid, c in choices.items():
+            if isinstance(c, dict) and isinstance(c.get('item'), int) and 0 <= c['item'] < len(checklist['items']):
+                items[str(fid)] = checklist['items'][c['item']]['name']
+        break
+    for ref in snap['changes']['resolved']:
+        if ref['id'] in items:
+            ref['item'] = items[ref['id']]
 
 
 class GateFailed(ReportError):
@@ -35,6 +63,8 @@ def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=Non
     inputs = inputs or ReportInputs()
     snap = build(run, baseline, summary)
     snap['inputs'] = inputs.record()
+    if baseline is not None:
+        _name_resolved(snap, baseline)
     if inputs.checklist:
         snap['checklist'] = inputs.checklist.snapshot()
     absent = [f'missing input: {label}' for label in missing(snap['inputs'])]

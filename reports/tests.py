@@ -512,6 +512,26 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertNotIn('제외된', '\n'.join(p.text for p in doc.paragraphs))
         self.assertNotIn('Noise', text)
 
+    def test_follow_up_chapter(self):
+        base = make_run(key='0123456789abcdef')
+        make_finding(base, '1', 'high', 'confirmed', 1, True, name='kept', vulnclass='a')
+        make_finding(base, '3', 'low', 'confirmed', 1, True, name='gone', vulnclass='c')
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, name='kept', vulnclass='a')
+        make_finding(run, '2', 'medium', 'confirmed', 1, True, name='fresh', vulnclass='b')
+        report, snap = publish(run, 'alice', draft=True, baseline=base, inputs=full_for(run))
+        doc = Document(io.BytesIO(self.rendered(report)))
+        self.assertIn(('Artexboard Heading 1', 'V. 이행점검 결과'), [(p.style.name, p.text) for p in doc.paragraphs])
+        self.assertIn(('toc 1', 'V. 이행점검 결과'), [(p.style.name, p.text) for p in doc.paragraphs])
+        self.assertNotIn('이전 점검', '\n'.join(p.text for p in doc.paragraphs))
+        table = next(t for t in doc.tables if t.rows[0].cells[0].text == '대상' and t.rows[0].cells[-1].text == '점검결과')
+        self.assertEqual([c.text for c in table.rows[0].cells], ['대상', '위험도', '발견된 취약점', '설명', '점검결과'])
+        results = sorted((r.cells[3].text, r.cells[4].text) for r in table.rows[1:])
+        self.assertEqual(results, [('fresh', '취약'), ('gone', '조치완료'), ('kept', '미조치')])
+        # Without a baseline there is no such chapter.
+        other, _ = publish(make_run(key='1111111111111111'), 'alice', draft=True, inputs=FULL)
+        self.assertNotIn('V. 이행점검 결과', docx_texts(self.rendered(other)))
+
     def test_summary_page(self):
         run = make_run()
         make_finding(run, '1', 'high', 'confirmed', 1, True, name='SQLi one')

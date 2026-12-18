@@ -371,6 +371,68 @@ def _underlined(text):
     return _run(text, '<w:b/><w:u w:val="single"/>')
 
 
+def _summary_heading():
+    return _para('ABDash', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _run('  요약'))
+
+
+def followup_rows(s):
+    """The rows of the follow-up table, one per finding compared with the baseline: (label, severity, ARTEX name,
+    result) with the result 'new', 'open' (still there) or 'fixed'. New and still-open findings carry the checklist
+    item chosen for them; a fixed one the item it had in the baseline's report, when that is known."""
+    ch = s.get('changes')
+    if not ch:
+        return []
+    items = dict(zip((f['id'] for f in s['findings']), finding_items(s)))
+    rows = []
+    for key, result in (('new', 'new'), ('persisting', 'open'), ('resolved', 'fixed')):
+        for ref in ch[key]:
+            rows.append([items.get(ref['id']) if key != 'resolved' else ref.get('item'), ref['severity'], ref['name'],
+                         result])
+    # An item several rows share is numbered (1), (2), as in [표 3].
+    bases = [r[0] for r in rows]
+    seen, out = {}, []
+    for r in rows:
+        base = r[0]
+        if base:
+            seen[base] = seen.get(base, 0) + 1
+            r = [f'{base} ({seen[base]})' if bases.count(base) > 1 else base, *r[1:]]
+        out.append(r)
+    return out
+
+
+FOLLOWUP = {'new': ('취약', 'C00000'), 'open': ('미조치', 'C00000'), 'fixed': ('조치완료', '0070C0')}
+
+
+def followup_table(s):
+    """[표 4]: like [표 3], with 점검결과 in place of 정보유출: 취약 for a finding that is new since the baseline,
+    미조치 for one that is still there and 조치완료 for one that has been fixed."""
+    site, _ = _input_runs(s, 'site_name')
+    widths = [1300, 1000, 2500, 0, 1150]
+    widths[3] = TEXT_WIDTH - sum(widths)
+    styles = ['ABTableCentre', 'ABTableHeadWhite', 'ABTableCentre', 'ABTableText', 'ABTableCentre']
+    body = []
+    for i, (label, severity, name, result) in enumerate(followup_rows(s)):
+        word, colour = FOLLOWUP[result]
+        body.append([(site, 'restart') if i == 0 else ('', 'cont'),
+                     (_bold(severity.capitalize() if severity else '–'), '', severity_colour(severity)),
+                     _run(label) if label else _run(name), _run(name),
+                     _run(word, f'<w:b/><w:color w:val="{colour}"/>')])
+    if not body:
+        body.append([(site, 'restart'), _run('–'), _run('–'), _run('비교할 취약점이 없습니다.'), _run('-')])
+    return _grid_table('[표 4] 요약', ['대상', '위험도', '발견된 취약점', '설명', '점검결과'], body, widths, styles,
+                       heavy_bottom=True)
+
+
+def followup(s):
+    """V. 이행점검 결과 under '1. 요약': the severity counts of the compared findings, then [표 4]."""
+    levels = ('critical', 'high', 'medium', 'low')
+    counts = {k: 0 for k in levels}
+    for _, severity, _, _ in followup_rows(s):
+        if severity in counts:
+            counts[severity] += 1
+    return summary(s, counts) + _summary_heading() + followup_table(s)
+
+
 def summary_text(s):
     """■ 총평: how many checklist items [표 3] lists (an item shared by several findings, (1), (2), counts once) and
     how many vulnerabilities were found."""
@@ -452,9 +514,9 @@ def summary_table(s):
     return _grid_table('[표 3] 요약', [c[0] for c in cols], body, widths, [c[2] for c in cols], heavy_bottom=True)
 
 
-def summary(s):
+def summary(s, c=None):
     """The finding counts by severity and their total, as one row of coloured cells."""
-    c = s['counts']
+    c = c or s['counts']
     levels = ('critical', 'high', 'medium', 'low')
     cols = [(k.capitalize(), severity_colour(k), c[k]) for k in levels] + [('합계', TOTAL_FILL, sum(c[k] for k in levels))]
     width = TEXT_WIDTH // len(cols)
@@ -1135,6 +1197,7 @@ def blocks(s, data_sha256, images=None, part=None):
         'opinion': opinion(s),
         'detail': detail(s),
         'summary_text': summary_text(s),
+        'followup': followup(s) if s.get('changes') else '',
         'summary_table': summary_table(s),
         'scope': scope(s),
         'changes': changes(s),
@@ -1154,10 +1217,8 @@ def blocks(s, data_sha256, images=None, part=None):
               heading(1, 'IV. 점검결과 상세'),
               heading(2, f'1. {site_text}'), b['detail']]
     heads.extend((3, f'1.{i}. {label}') for i, label in enumerate(detail_labels(s), start=1))
-    more = 2
-    if b['changes']:
-        report += [heading(2, f'{more}. 이전 점검({s["changes"]["baseline"]}) 대비 변경'), b['changes']]
-        more += 1
+    if b['followup']:
+        report += [heading(1, 'V. 이행점검 결과'), heading(2, '1. 요약'), b['followup']]
     b['report'] = ''.join(report)
     b['toc'] = toc(heads, b['draft_notice'])
     out = {k: Block(v) for k, v in b.items()}
