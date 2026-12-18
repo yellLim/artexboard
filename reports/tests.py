@@ -506,7 +506,7 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertTrue(snap['excluded'])
         doc = Document(io.BytesIO(self.rendered(report)))
         text = '\n'.join(p.text for t in doc.tables for c in t._cells for p in c.paragraphs)
-        self.assertIn(f'task {snap["run"]["task_id"]} / finding {snap["findings"][0]["id"]}', text)
+        self.assertIn(f'[ARTEX task {snap["run"]["task_id"]} / finding {snap["findings"][0]["id"]}]', text)
         self.assertNotIn('untrusted', '\n'.join(p.text for p in doc.paragraphs))
         self.assertNotIn('데이터 해시', '\n'.join(p.text for p in doc.paragraphs))
         self.assertNotIn('제외된', '\n'.join(p.text for p in doc.paragraphs))
