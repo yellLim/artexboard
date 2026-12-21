@@ -164,6 +164,9 @@ class PublishForm(forms.Form):
     opinion = forms.CharField(required=False, label='Inspector opinion', max_length=MAX_OPINION,
                               widget=forms.Textarea(attrs={'rows': 8}))
 
+    accept_unverified = forms.BooleanField(required=False, label='안전장치 확인 항목을 직접 확인했고, 그대로 발행합니다')
+    accept_reason = forms.CharField(required=False, max_length=300, label='확인 사유',
+                                    help_text='누가 어떤 근거로 확인했는지 적어 주세요. 보고서와 감사 로그에 남습니다.')
     template = forms.ChoiceField(required=False, help_text='Add or edit templates under Reports, Templates.')
     summary = forms.CharField(required=False, max_length=8000, widget=forms.Textarea(attrs={'rows': 6}),
                               label='Executive summary', help_text='Shown at the top of the report, as plain text.')
@@ -175,7 +178,7 @@ class PublishForm(forms.Form):
         # For each finding the report will list: the checklist item it belongs to (a position in the chosen
         # checklist; the page fills the choices in from the checklist picked above) and whether personal data of someone else leaked.
         self.findings = list(findings)
-        self.grouped = set()
+        self.grouped = {'accept_unverified', 'accept_reason'}
         for n, f in enumerate(self.findings):
             selected = self.data.get(f'item_{n}', '') if self.is_bound else ''
             self.fields[f'item_{n}'] = forms.CharField(required=False, label=f['name'], widget=forms.Select(
@@ -189,6 +192,12 @@ class PublishForm(forms.Form):
 
     def clean(self):
         d = super().clean()
+        d['waive'] = ''
+        if d.get('accept_unverified'):
+            if not (d.get('accept_reason') or '').strip():
+                self.add_error('accept_reason', 'Say who confirmed this and on what grounds.')
+            else:
+                d['waive'] = d['accept_reason'].strip()
         if not d.get('docx'):
             d['inputs'] = ReportInputs()
             return d

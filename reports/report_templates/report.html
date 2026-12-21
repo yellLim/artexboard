@@ -141,6 +141,7 @@ footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 <body>
 <main>
 {% if draft %}<div class="draft"><strong>DRAFT: not for release.</strong> The quality gate did not pass:<ul>{% for g in gate_failures %}<li>{{ g }}</li>{% endfor %}</ul></div>{% endif %}
+{% if waiver %}<div class="draft"><strong>Accepted by the publisher.</strong> This run was not started by the board, so these checks could not be met, and a person accepted them. Reason: {{ waiver.reason }}<ul>{% for g in waiver.accepted %}<li>{{ g }}</li>{% endfor %}</ul></div>{% endif %}
 
 <section class="cover">
 <div class="masthead"><span>Security assessment report</span><span>{% if run.finished %}{{ run.finished }}{% else %}{{ run.started }}{% endif %}</span></div>
@@ -253,7 +254,7 @@ footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 {% if f.triage_note %}<p class="note"><span class="muted sans">Reviewer note:</span> {{ f.triage_note }}</p>{% endif %}
 <p class="lead">{{ f.summary }}</p>
 {% for s in f.sections %}<h4>{{ s.title }}</h4>
-{% with t=s.title|lower %}{% if 'poc' in t or 'proof' in t or 'reproduc' in t or 'evidence' in t or 'request' in t %}<pre>{{ s.body }}</pre>{% else %}<p class="text">{{ s.body }}</p>{% endif %}{% endwith %}
+{% with t=s.title|lower %}{% if 'poc' in t or 'proof' in t or 'reproduc' in t or 'evidence' in t or 'request' in t or '증거' in t or '재현' in t or '证据' in t or '复现' in t or t|slice:':2' == 'e-' %}<pre>{{ s.body }}</pre>{% else %}<p class="text">{{ s.body }}</p>{% endif %}{% endwith %}
 {% endfor %}
 <h4>Evidence package</h4>
 <ul class="evidence">

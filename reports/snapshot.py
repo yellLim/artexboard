@@ -32,18 +32,25 @@ _BREAK = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*\Z')
 _BLOCK = re.compile(r'^ {0,3}(?:(?:[-+*>]|\d{1,9}[.)])(?:[ \t]|\Z)|\|)')  # list, quote or table row
 
 # The sections ARTEX's reporter agent writes, by the name a template uses, with the headings each is found under.
+# Every section is known in English, Korean and Chinese (the reporter's own default is Chinese), so a report is
+# read the same whichever language it was written in. Titles are compared lowercased, punctuation ignored.
 PARTS = {
-    'overview': ('overview', 'summary'),
-    'impact': ('impact',),
-    'measured_impact': ('measured impact',),
-    'affected_scope': ('affected scope', 'affected assets', 'scope'),
-    'reproduction': ('reproduction steps', 'reproduction', 'steps to reproduce'),
-    'evidence': ('evidence',),
-    'poc': ('poc', 'proof of concept'),
-    'root_cause': ('root cause analysis', 'root cause'),
-    'remediation': ('remediation', 'recommendation', 'recommendations', 'fix'),
+    'overview': ('overview', 'summary', '개요', '요약', '概述', '概要'),
+    'impact': ('impact', '영향', '영향 및 위험도', '영향과 위험', '영향 및 위험', '影响与危害', '影响及危害', '影响'),
+    'measured_impact': ('measured impact', '실측 영향', '实测影响'),
+    'affected_scope': ('affected scope', 'affected assets', 'scope', 'affected urls', 'vulnerable urls',
+                       '영향 범위', '취약 url 및 파라미터', '취약 url', '受影响范围', '影响范围'),
+    'key_facts': ('key facts', 'summary table', 'key information', '핵심 정보', '요약 표', '핵심정보',
+                  '关键信息', '核心信息'),
+    'reproduction': ('reproduction steps', 'reproduction', 'steps to reproduce', '재현 절차', '재현 방법',
+                     '재현 단계', '复现步骤', '复现'),
+    'evidence': ('evidence', '증거', '证据'),
+    'poc': ('poc', 'proof of concept', '개념 증명', '概念验证'),
+    'root_cause': ('root cause analysis', 'root cause', '원인 분석', '근본 원인', '根因分析', '根因'),
+    'remediation': ('remediation', 'recommendation', 'recommendations', 'fix', '수정 권고', '조치 권고',
+                    '대응 방안', '대응방안', '조치 방안', '修复建议', '修复方案', '整改建议'),
 }
-_PART_OF = {title: key for key, titles in PARTS.items() for title in titles}
+_PART_OF = {' '.join(words(title)): key for key, titles in PARTS.items() for title in titles}
 
 
 class ReportError(Exception):
@@ -80,7 +87,7 @@ class Snapshot(dict):
         return self.data_sha256
 
 
-def build(run, baseline=None, summary=''):
+def build(run, baseline=None, summary='', waive=''):
     """Assemble the snapshot for a run, compared with an earlier run of the same engagement if given. summary is
     the executive summary its publisher wrote."""
     if baseline is not None and baseline.engagement != run.engagement:
@@ -112,7 +119,13 @@ def build(run, baseline=None, summary=''):
     s['categories'] = _group(views, classification['categories'])
     if baseline is not None:
         s['changes'] = _compare(baseline.key, views, _load(baseline))
-    gate_failures = gate(run, findings, views)
+    checks = gate_checks(run, findings, views)
+    if waive.strip():  # a person accepted the checks that can be accepted; the report says so
+        accepted = [why for ok, why in checks if ok]
+        if accepted:
+            s['waiver'] = {'reason': clean(waive).strip()[:300], 'accepted': accepted}
+        checks = [(ok, why) for ok, why in checks if not ok]
+    gate_failures = [why for _, why in checks]
     if gate_failures:
         s['gate_failures'] = gate_failures
     s['draft'] = False
@@ -293,6 +306,7 @@ def _view(f, classification):
     v['summary'] = clean(d.get('summary'))
     v['sections'] = sections(clean(d.get('report')))
     v['part'] = parts(clean(d.get('report')))
+    v['facts'] = facts(clean(d.get('report')), v['part']['key_facts'])
     if f.latest is not None:
         ev = f.latest
         v['evidence'] = {'sha256': ev.sha256, 'size': ev.size, 'evidence_version': ev.evidence_version,
@@ -338,43 +352,68 @@ def _synced(live):
     return bool(at) and not str(at).startswith('0001-01-01')
 
 
-def gate(run, findings, views):
-    """Why the report cannot be final; empty when it can."""
+def gate_checks(run, findings, views):
+    """Every check the quality gate makes, as (waivable, why it fails). A run the board did not start (an imported
+    one) cannot be shown to have run with its guardrails, and may not be syncable, so a person may accept those
+    checks, and only those: the guardrail and coverage ones, and a finished task that was not ingested or whose last
+    sync failed. What is wrong with the data itself can only be fixed, never accepted."""
+    req = run.request or {}
+    # Imported runs say so; a run imported before that was recorded has neither of the guardrail settings the board
+    # always sets on a task it creates.
+    imported = bool(req.get('imported')) or ('turbo' not in req and 'target_gate' not in req)
     out = []
     if run.state not in (Run.State.INGESTED, Run.State.REPORTED):
-        out.append(f'run is {run.state}; the task must end and be fully ingested')
+        # An imported run whose task has ended can be accepted as it was read, without a sync that may be impossible
+        # (no connection to that ARTEX); one still running cannot, for its data is not final.
+        out.append((imported and run.state == Run.State.FINISHED,
+                    f'run is {run.state}; the task must end and be fully ingested'))
     if run.last_error:
-        out.append('the last sync did not complete; sync the run again')
-    req = run.request or {}
+        out.append((imported, 'the last sync did not complete; sync the run again'))
     if req.get('turbo') or not req.get('target_gate'):
-        out.append('run was created without turbo=false and target_gate=true')
+        out.append((imported, 'run was imported from ARTEX, not started by the board, so turbo=false and '
+                              'target_gate=true were never set by it' if imported else
+                              'run was created without turbo=false and target_gate=true'))
     if _synced(run.live) and not run.live.get('guards_ok'):
-        out.append(f'at the last sync ARTEX reported a broken guardrail: {guard_text(run.live)}')
+        out.append((imported, f'at the last sync ARTEX reported a broken guardrail: {guard_text(run.live)}'))
     cov = (run.live or {}).get('coverage') or {}
     if cov.get('enabled') and not cov.get('complete'):
         state = re.sub(r'[^a-z0-9_ -]', '', str(cov.get('state') or '').lower())[:40] or 'unknown'
         gaps = cov.get('gaps') if type(cov.get('gaps')) is int else '?'
-        out.append(f'coverage is not complete ({state}, {gaps} gap(s)); test the open cells or waive them with a '
-                   'reason')
+        out.append((imported, f'coverage is not complete ({state}, {gaps} gap(s)); test the open cells or waive them '
+                              'with a reason'))
     current = {f.finding_id: f for f in findings}
     for v in views:
         f = current[v['id']]
         d, ev = f.data or {}, f.latest
         if d.get('report_stale'):
-            out.append(f'finding {v["id"]}: ARTEX marks its report stale; wait for regeneration and sync')
+            out.append((False, f'finding {v["id"]}: ARTEX marks its report stale; wait for regeneration and sync'))
         elif ev is None:
-            out.append(f'finding {v["id"]}: no evidence package')
+            out.append((False, f'finding {v["id"]}: no evidence package'))
         elif ev.evidence_version != _int(d.get('evidence_version')):
-            out.append(f'finding {v["id"]}: evidence package is older than evidence version '
-                       f'{_int(d.get("evidence_version"))}')
+            out.append((False, f'finding {v["id"]}: evidence package is older than evidence version '
+                       f'{_int(d.get("evidence_version"))}'))
         elif ev.verify == 'fail':
-            out.append(f'finding {v["id"]}: evidence package failed offline verification')
+            out.append((False, f'finding {v["id"]}: evidence package failed offline verification'))
         elif ev.verify == 'not-run' and settings.EVIDENCE_VERIFIER:
-            out.append(f'finding {v["id"]}: evidence package has not been verified offline yet; sync again')
+            out.append((False, f'finding {v["id"]}: evidence package has not been verified offline yet; sync again'))
         if missing := missing_parts(v):
-            out.append(f'finding {v["id"]}: ' + (missing if isinstance(missing, str) else
-                       'its report has no ' + ', '.join(missing) + ' section; ARTEX\'s reporter agent writes them'))
+            out.append((False, f'finding {v["id"]}: ' + (missing if isinstance(missing, str) else
+                       'its report has no ' + ', '.join(missing) + ' section; ARTEX\'s reporter agent writes them')))
     return out
+
+
+def gate(run, findings, views):
+    """Why the report cannot be final; empty when it can."""
+    return [why for _, why in gate_checks(run, findings, views)]
+
+
+def gate_split(run):
+    """(what blocks a final report whatever a person says, what a person may accept) for the Publish page."""
+    findings = _load(run)
+    classification = active()
+    views = [_view(f, classification)[0] for f in findings if not exclusion(f)]
+    checks = gate_checks(run, findings, views)
+    return [why for ok, why in checks if not ok], [why for ok, why in checks if ok]
 
 
 def required_parts():
@@ -392,6 +431,7 @@ def missing_parts(v):
     if not any(s['body'].strip() for s in v['sections']):
         return 'ARTEX has not written its report yet; once its reporter agent has, sync the run'
     return [p for p in required if not v['part'][p].strip()]
+
 
 
 def parts(md):
@@ -417,6 +457,59 @@ def parts(md):
         if open_:
             found[open_[-1][0]].append(line)
     return {k: truncate('\n'.join(v).strip(), MAX_SECTION_CHARS) for k, v in found.items()}
+
+
+# The facts the Word report's table shows for each finding, by the labels ARTEX may write them under.
+FACTS = {
+    'public_api': ('공개 api 여부', '공개 api', 'public api', 'publicly exposed api', '是否公开api', '公开api', '是否公开接口'),
+    'login': ('로그인 필요 여부', '로그인 여부', '로그인 필요', 'login required', 'login', 'authentication required',
+              '是否需要登录', '是否登录', '需要登录', '登录'),
+    'preconditions': ('공격 사전 조건', '공격 사전조건', '사전 조건', 'attack preconditions', 'preconditions',
+                      'prerequisites', '攻击前置条件', '前置条件'),
+    'impact': ('영향도', 'severity rationale', 'impact rating', 'severity reason', '影响度', '影响程度'),
+}
+_FACT_OF = {' '.join(words(label)): key for key, labels in FACTS.items() for label in labels}
+_YES = {'y', 'yes', 'true', '예', '네', '있음', '是', 'o'}
+_NO = {'n', 'no', 'false', '아니오', '아니요', '없음', '否', 'x'}
+_NA = {'n/a', 'na', '해당 없음', '해당없음', '不适用', '-', '–'}
+
+
+def yes_no(value):
+    """Y, N or N/A for a value written in English, Korean or Chinese. The column only holds these three, so a value
+    that is none of them is N/A, 'does not apply'."""
+    plain = (value or '').strip().strip('*`').strip()
+    v = ' '.join(plain.lower().rstrip('.。').split())
+    if v in _YES:
+        return 'Y'
+    if v in _NO:
+        return 'N'
+    if v in _NA:
+        return 'N/A'
+    return 'N/A'
+
+
+def facts(md, block=''):
+    """The table facts from a report: lines of the form 'label: value', a '| label | value |' row or a list item
+    like those, taken from the key facts section when there is one and from the whole report otherwise. The first
+    value for each label wins. Only the facts found are returned."""
+    out = {}
+    for line in (block or md or '').splitlines():
+        line = line.strip().lstrip('-*+•>').strip()
+        if line.startswith('|'):
+            cells = [c.strip() for c in line.strip('|').split('|')]
+            if len(cells) < 2:
+                continue
+            label, value = cells[0], cells[1]
+        else:
+            m = re.match(r'^(.{1,40}?)\s*[:：]\s*(.+)$', line)
+            if not m:
+                continue
+            label, value = m.groups()
+        key = _FACT_OF.get(' '.join(words(label.strip('*` '))))
+        value = value.strip().strip('*').strip()
+        if key and value and key not in out:
+            out[key] = truncate(yes_no(value) if key in ('public_api', 'login') else value, 500)
+    return out
 
 
 def _compare(base_key, current, base):

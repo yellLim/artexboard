@@ -18,6 +18,7 @@
 <section class="card">
   <form method="post" class="stack" novalidate{% if form.is_multipart %} enctype="multipart/form-data"{% endif %}>{% csrf_token %}
     {% if intro %}<p class="form-note muted">{{ intro }}</p>{% endif %}
+    {% block before_fields %}{% endblock %}
     {% if quote %}<div>{% if quote_label %}<p class="form-note small muted">{{ quote_label }}</p>{% endif %}<blockquote class="quote">{{ quote }}</blockquote></div>{% endif %}
     {% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
     {% for field in form.hidden_fields %}{{ field }}{% endfor %}

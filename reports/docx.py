@@ -30,7 +30,7 @@ from lxml import etree
 from markupsafe import Markup, escape
 
 from .inputs import FIELDS, image_size
-from .snapshot import TIME_FORMAT, ReportError
+from .snapshot import PARTS, TIME_FORMAT, ReportError
 
 MAX_DOCX_BYTES = 32 << 20
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -54,9 +54,10 @@ COVER_ACCENT = '254B80'
 COVER_FONT = 'Malgun Gothic Semilight'
 COVER_INDENT = 160  # twentieths of a point: logo, title and date line up slightly inside the rules
 CLIENT_LOGO = (8.5, 1.6)  # width, maximum height
-PERFORMER_LOGO = (6.0, 1.2)
+PERFORMER_LOGO = (5.0, 3.0)  # exactly 5 cm wide; the height follows the picture
 PERFORMER_TOP_MM = 225  # from the top of the page
-HEADER_LOGO = (3.6, 1.4)  # both logos in the page header: width, maximum height
+HEADER_LOGO = (3.6, 1.4)  # the client logo in the page header: width, maximum height
+PERFORMER_HEADER_LOGO = (3.96, 1.54)  # the performer's, 10% larger
 HEADER_TAG = '{{pblocks.header}}'  # a header paragraph holding only this tag receives the page header
 HEADER_SLOT = 'ABHEADERSLOT'
 VERSION_LABEL = 'V1.0'
@@ -101,6 +102,9 @@ STYLES = (
     ('ABCode', 'Artexboard Code', 'paragraph',
      f'<w:pBdr>{_box("D0D0D0")}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F3F3F3"/>'
      '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="113" w:right="113"/>',
+     f'{_fonts(FONT_CODE)}<w:noProof/><w:sz w:val="20"/><w:szCs w:val="20"/>'),
+    ('ABBoxText', 'Artexboard Box Text', 'paragraph',
+     '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>',
      f'{_fonts(FONT_CODE)}<w:noProof/><w:sz w:val="20"/><w:szCs w:val="20"/>'),
     ('ABNotice', 'Artexboard Notice', 'paragraph',
      f'<w:pBdr>{_box("C00000", 8)}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="FDECEA"/>'
@@ -306,37 +310,147 @@ class Block:
 TEXT_WIDTH = 9638  # A4 with 2 cm margins, in twentieths of a point
 
 
-def _prose(text, fallback='(empty)'):
-    """ARTEX's Markdown as plain paragraphs: fenced code becomes code paragraphs, list items become bullets and every
-    other line keeps its text as written. Nothing in it is interpreted as markup."""
+_PII = (
+    (re.compile(r'(?<!\d)(\d{6})-?([1-4])\d{6}(?!\d)'), r'\1-\2******'),  # 주민등록번호
+    (re.compile(r'(?<!\d)(\d{4})[- ]?\d{4}[- ]?\d{4}[- ]?(\d{4})(?!\d)'), r'\1-****-****-\2'),  # card number
+    (re.compile(r'(?<!\d)(01[016-9])[-. ]?\d{3,4}[-. ]?(\d{4})(?!\d)'), r'\1-****-\2'),  # mobile number
+    (re.compile(r'(?<![\w.+-])([\w.+-]{1,2})[\w.+-]*@([\w-]+(?:\.[\w-]+)+)'), r'\1***@\2'),  # e-mail address
+)
+
+
+def mask_pii(text):
+    """text with personal data partly hidden: the middle of a resident registration number, card number and
+    mobile number, and all but the first two characters of an e-mail address's name. Used on evidence and PoC."""
+    for pattern, repl in _PII:
+        text = pattern.sub(repl, text)
+    return text
+
+
+PAYLOAD = '<w:b/><w:color w:val="C00000"/>'
+_PAYLOAD = re.compile(r'\*\*(.+?)\*\*')
+
+
+def _marked(text, marks, mask=False):
+    """Runs for text. With marks, a **span** is the payload and is set in bold red; otherwise nothing is markup.
+    With mask, personal data is partly hidden (after the payload marks are read, as the mask itself uses *)."""
+    hide = mask_pii if mask else (lambda t: t)
+    if not marks:
+        return _run(hide(text))
+    out, last = [], 0
+    for m in _PAYLOAD.finditer(text):
+        if m.start() > last:
+            out.append(_run(hide(text[last:m.start()])))
+        out.append(_run(hide(m.group(1)), PAYLOAD))
+        last = m.end()
+    out.append(_run(hide(text[last:])))
+    return ''.join(out)
+
+
+_INLINE = re.compile(r'(\*\*.+?\*\*|`[^`\n]+`|(?<![\w*])\*(?![\s*])[^*\n]+?(?<![\s*])\*(?![\w*]))')
+_LINK = re.compile(r'\[([^\]\n]+)\]\(([^)\s]+)\)')
+
+
+def _inline(text, mask=False, base=''):
+    """Runs for a line of ARTEX's Markdown: **bold**, *italic* and `code` are applied, a [link](url) reads 'link (url)'
+    and no other markup is interpreted. base is added to every run (the bold of a table header, say)."""
+    hide = mask_pii if mask else (lambda t: t)
+    text = _LINK.sub(lambda m: f'{m.group(1)} ({m.group(2)})', text)
+    out = []
+    for piece in _INLINE.split(text):
+        if not piece:
+            continue
+        if piece.startswith('**') and piece.endswith('**') and len(piece) > 4:
+            out.append(_run(hide(piece[2:-2]), base + '<w:b/>'))
+        elif piece.startswith('`') and piece.endswith('`') and len(piece) > 2:
+            out.append(_run(hide(piece[1:-1]), base + '<w:rStyle w:val="ABCodeChar"/>'))
+        elif piece.startswith('*') and piece.endswith('*') and len(piece) > 2:
+            out.append(_run(hide(piece[1:-1]), base + '<w:i/>'))
+        else:
+            out.append(_run(hide(piece), base))
+    return ''.join(out)
+
+
+_TABLE_RULE = re.compile(r'^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$')
+
+
+def _table_cells(line):
+    return [c.strip() for c in line.strip().strip('|').split('|')]
+
+
+def _md_table(rows, mask=False, width=TEXT_WIDTH - 200):
+    """A Markdown table as a Word table: the first row is the header, in bold on grey."""
+    cols = max(len(r) for r in rows)
+    rows = [r + [''] * (cols - len(r)) for r in rows]
+    widths = [width // cols] * cols
+    widths[-1] += width - sum(widths)
+    line = f'<w:{{}} w:val="single" w:sz="4" w:space="0" w:color="{BORDER}"/>'
+    out = [f'<w:tbl><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/><w:tblBorders>'
+           + ''.join(line.format(side) for side in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
+           + '</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="40" w:type="dxa"/>'
+           '<w:left w:w="80" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/>'
+           '</w:tblCellMar></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
+    for n, r in enumerate(rows):
+        cells = [(_inline(c, mask, '<w:b/>' if n == 0 else ''), '', LABEL_FILL if n == 0 else '') for c in r]
+        out.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, cells, ['ABTableText'] * cols) + '</w:tr>')
+    return ''.join(out) + '</w:tbl>'
+
+
+def _prose(text, fallback='', marks=False, mask=False, markdown=True):
+    """ARTEX's Markdown as paragraphs. Fenced code becomes code paragraphs (with marks, a **payload** in bold red).
+    With markdown (the default) headings become bold lines, tables become Word tables, **bold**, *italic*, `code`
+    and [links](url) are applied and list items become bullets; without it every line keeps its text as written and
+    only fenced code and list items are recognised."""
     out, para, fence = [], [], ''
+    lines = (text or '').replace('\r\n', '\n').split('\n')
+    runs = (lambda t: _inline(t, mask)) if markdown else (lambda t: _marked(t, False, mask))
 
     def flush():
         if para:
-            out.append(_para('ABBody', _run('\n'.join(para))))
+            out.append(_para('ABBody', runs('\n'.join(para))))
             para.clear()
 
-    for line in (text or '').replace('\r\n', '\n').split('\n'):
+    n = 0
+    while n < len(lines):
+        line = lines[n]
+        n += 1
         trimmed = line.strip()
         if fence:
             if trimmed.startswith(fence):
                 fence = ''
                 continue
-            out.append(_para('ABCode', _run(line) if line else ''))
+            out.append(_para('ABCode', _marked(line, marks, mask) if line else ''))
             continue
         if trimmed.startswith('```') or trimmed.startswith('~~~'):
             flush()
             fence = trimmed[:3]
             continue
+        if markdown and trimmed.startswith('|') and n < len(lines) and _TABLE_RULE.match(lines[n].strip()):
+            flush()
+            rows = [_table_cells(trimmed)]
+            n += 1
+            while n < len(lines) and lines[n].strip().startswith('|'):
+                rows.append(_table_cells(lines[n]))
+                n += 1
+            out.append(_md_table(rows, mask))
+            continue
         if not trimmed:
             flush()
+        elif markdown and re.match(r'#{1,6}\s+\S', trimmed):
+            flush()
+            out.append(_para('ABBody', _inline(re.sub(r'^#+\s+|\s+#+$', '', trimmed), mask, '<w:b/>')))
+        elif markdown and re.match(r'^([-*_])(\s*\1){2,}$', trimmed):
+            flush()  # a horizontal rule
+        elif markdown and trimmed.startswith('>'):
+            para.append(trimmed.lstrip('>').strip())
         elif trimmed[:2] in ('- ', '* ', '+ '):
             flush()
-            out.append(_para('ABBullet', _run('•\t' + trimmed[2:])))
+            out.append(_para('ABBullet', _run('•\t') + runs(trimmed[2:])))
         else:
             para.append(line)
     flush()
-    return ''.join(out) or _para('ABBody', _run(fallback, '<w:i/>'))
+    if out and out[-1].endswith('</w:tbl>'):
+        out.append(_para('ABTableText'))  # a table cell, like any other, ends with a paragraph
+    return ''.join(out) or (_para('ABBody', _run(fallback, '<w:i/>')) if fallback else _para('ABBody'))
 
 
 def _bullet(*runs):
@@ -446,7 +560,7 @@ def summary_text(s):
     how many vulnerabilities were found."""
     site, _ = _input_runs(s, 'site_name')
     cl = s.get('checklist')
-    tested = _underlined(f'{len(set(finding_items(s)) - {None})}개 항목') if cl else _needed_run('checklist')
+    tested = _underlined(f'{len({item or OTHER for item in finding_items(s)})}개 항목') if cl else _needed_run('checklist')
     return (_para('ABDash', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _run('  총평'))
             + _para('ABBody', _run('『'), site, _run('』 웹 취약점 점검 결과 총 '), tested, _run('에서 '),
                     _underlined(f'{len(s["findings"])}개의 취약점'), _run('이 발견됨.')))
@@ -599,10 +713,10 @@ def finding(f, number):
         rows.append(('Reviewer note', _run(f['triage_note'])))
     out.append(_table([2400, TEXT_WIDTH - 2400], [[(_bold(k), LABEL_FILL), v] for k, v in rows]))
     out.append(_para('ABHeadingMinor', _run('Summary')))
-    out.append(_prose(f['summary']))
+    out.append(_prose(f['summary'], '(empty)'))
     for sec in f['sections']:
         out.append(_para('ABHeadingMinor', _run(sec['title'])))
-        out.append(_prose(sec['body']))
+        out.append(_prose(sec['body'], '(empty)'))
     out.append(_para('ABHeadingMinor', _run('Evidence')))
     ev = f.get('evidence')
     if ev:
@@ -816,7 +930,7 @@ def _hdr_cell(width, paragraph, *, span=1, vmerge='', edge=''):
 def _logo_cell(field, images, part, width, vmerge):
     data = images.get(field)
     if data and part is not None:
-        run, _ = _image_run(part, data, *HEADER_LOGO)
+        run, _ = _image_run(part, data, *(PERFORMER_HEADER_LOGO if field == 'performer_logo' else HEADER_LOGO))
         return _hdr_cell(width, _para('ABSlot', run, extra_ppr='<w:jc w:val="center"/>'), vmerge=vmerge)
     dashed = '<w:tcBorders>' + ''.join(
         f'<w:{side} w:val="dashed" w:sz="8" w:space="0" w:color="{INPUT_NEEDED}"/>'
@@ -863,10 +977,10 @@ def page_header(s, images, part):
 
 
 def toc(heads, notice=''):
-    """The contents page: a Word TOC field over the headings, marked dirty so Word rebuilds it (with page numbers)
-    when the document opens, and pre-filled with the headings so it reads sensibly before that."""
+    """The contents page: a Word TOC field over the headings, pre-filled with the
+    headings so it reads sensibly; its page numbers appear when a person updates the field in Word (F9)."""
     out = [notice, _para('ABTocTitle', _run('목 차'))]
-    begin = ('<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>'
+    begin = ('<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
              '<w:r><w:instrText xml:space="preserve"> TOC \\u \\h \\z </w:instrText></w:r>'
              '<w:r><w:fldChar w:fldCharType="separate"/></w:r>')
     end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
@@ -894,27 +1008,168 @@ def _section(f, *titles):
     return ''
 
 
-_STEP = re.compile(r'^\s*(?:step\s*)?(\d+)[.)]\s+(.*)$', re.I)
+_STEP = re.compile(r'^\s*(?:(?:step|단계|步骤)\s*(\d+)\s*[.):：]?|(\d+)\s*[.):：])\s*(.*)$', re.I)
+
+
+_RESPONSE = re.compile(r'^\s*(?:HTTP/\d|<\?xml|<!doctype|<html|\{|\[)', re.I)
+
+
+MAX_SHAPE_LINES = 35    # about two thirds of a page
+ROUNDED = True          # boxes are rounded shapes; False draws them as ruled paragraphs
+BOX_FILL, BOX_LINE = 'F3F3F3', 'D0D0D0'
+_shape_ids = iter(())
+
+
+def _reset_shape_ids():
+    """Number the shapes of one report from the start, so the same report always gives the same file."""
+    global _shape_ids
+    _shape_ids = iter(range(9000, 10 ** 6))
+
+
+def _box_lines(text):
+    """Markdown as (kind, text) lines for a box. Lines inside a fence are 'code' (a **payload** is set in bold red);
+    the others are 'text' with their Markdown applied (headings are 'head'). A table becomes lines of its cells,
+    without the rules."""
+    out, fence, in_table = [], '', False
+    lines = (text or '').replace('\r\n', '\n').split('\n')
+    for line in lines:
+        trimmed = line.strip()
+        if not trimmed.startswith('|'):
+            in_table = False
+        if fence:
+            if trimmed.startswith(fence):
+                fence = ''
+            else:
+                out.append(('code', line))
+        elif trimmed.startswith(('```', '~~~')):
+            fence = trimmed[:3]
+        elif re.match(r'#{1,6}\s+\S', trimmed):
+            out.append(('head', re.sub(r'^#+\s+|\s+#+$', '', trimmed)))
+        elif not trimmed:
+            out.append(('blank', ''))
+        elif trimmed.startswith('|'):
+            if not _TABLE_RULE.match(trimmed):
+                bold = '**' if not in_table else ''  # the first row of a table is its header
+                out.append(('text', bold + '   '.join(_table_cells(trimmed)) + bold))
+            in_table = True
+            continue
+        elif re.match(r'^([-*_])(\s*\1){2,}$', trimmed):
+            continue
+        elif trimmed[:2] in ('- ', '* ', '+ '):
+            out.append(('text', '•  ' + trimmed[2:]))
+        else:
+            out.append(('text', trimmed.lstrip('>').strip() if trimmed.startswith('>') else line))
+    while out and out[0][0] == 'blank':
+        out.pop(0)
+    while out and out[-1][0] == 'blank':
+        out.pop()
+    return out
+
+
+def _box_paragraphs(label, lines, style):
+    small = f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>'
+    out = [_para(style, _run(label, small))]
+    for kind, text in lines:
+        if kind == 'head':
+            out.append(_para(style, _inline(text, True, '<w:b/>')))
+        elif kind == 'text':
+            out.append(_para(style, _inline(text, True)))
+        else:
+            out.append(_para(style, _marked(text, True, True) if text else ''))
+    return out
+
+
+def _wrapped_lines(text, width_pt):
+    """How many lines text takes in a box width_pt wide, counting wide characters as twice a narrow one."""
+    w = sum(10.0 if unicodedata.east_asian_width(c) in 'WF' else 5.6 for c in text)
+    return max(1, -(-int(w) // int(width_pt)))
+
+
+def _box(label, lines):
+    """A PoC or evidence box: a small bold label at the top left, then the lines. Rounded when ROUNDED."""
+    width_pt = (TEXT_WIDTH - 200) / 20
+    inner = width_pt - 16
+    count = 1 + sum(_wrapped_lines(t, inner) if k != 'blank' else 1 for k, t in lines)
+    # A shape cannot break across pages, so a box too long for one stays a ruled paragraph box, which can.
+    if not ROUNDED or count > MAX_SHAPE_LINES:
+        return ''.join(_box_paragraphs(label, lines, 'ABCode'))
+    cx, cy = int(width_pt * 12700), int((count * 13.6 + 12) * 12700)
+    body = ''.join(_box_paragraphs(label, lines, 'ABBoxText'))
+    n = next(_shape_ids)
+    drawing = (
+        '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        f'distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>'
+        f'<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{n}" name="Box {n}"/><wp:cNvGraphicFramePr/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/>'
+        f'<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+        '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 5000"/></a:avLst></a:prstGeom>'
+        f'<a:solidFill><a:srgbClr val="{BOX_FILL}"/></a:solidFill>'
+        f'<a:ln w="9525"><a:solidFill><a:srgbClr val="{BOX_LINE}"/></a:solidFill></a:ln></wps:spPr>'
+        f'<wps:txbx><w:txbxContent>{body}</w:txbxContent></wps:txbx>'
+        '<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="101600" tIns="50800" rIns="101600" bIns="50800" '
+        'anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>'
+        '</wp:inline></w:drawing></w:r>')
+    return _para('ABTableText', drawing, extra_ppr='<w:spacing w:before="60" w:after="60"/>')
+
+
+def _block_label(info, code):
+    """PoC or 증거 for a fenced block in the steps: what its info string says (poc, evidence, 증거), else 증거 when
+    it reads like a response or output and PoC when it is a request, command or payload."""
+    kind = info.strip().lower()
+    if kind.startswith(('poc', 'payload', 'request')):
+        return 'PoC'
+    if kind.startswith(('evidence', '증거', 'response', 'output')):
+        return '증거'
+    if '**' in code or not _RESPONSE.match(code):
+        return 'PoC'
+    return '증거'
 
 
 def _steps(text):
-    """Reproduction text as paragraphs; a numbered line becomes a bold 'Step n.' followed by its text."""
+    """Reproduction text as paragraphs. A line that starts 'Step n.' (or 단계 n, 步骤 n, or just 'n.') becomes a bold
+    'Step n.' followed by its text; a fenced block becomes a PoC and evidence area under the step it follows, and a
+    **payload** in either is bold red."""
     if not (text or '').strip():
         return ''
-    out, rest = [], []
+    out, rest, code, fence, info, steps = [], [], [], '', '', 0
 
     def flush():
         if rest:
-            out.append(_prose('\n'.join(rest)))
+            out.append(_prose('\n'.join(rest), mask=True))
             rest.clear()
 
+    def close():
+        if code:
+            out.append(_box(_block_label(info, '\n'.join(code)), [('code', c) for c in code]))
+            code.clear()
+
     for line in (text or '').replace('\r\n', '\n').split('\n'):
-        m = _STEP.match(line)
-        if m and not any(r.lstrip().startswith(('```', '~~~')) and r.count('```') % 2 for r in rest):
+        trimmed = line.strip()
+        if fence:
+            if trimmed.startswith(fence):
+                fence = ''
+                close()
+            else:
+                code.append(line)
+            continue
+        if trimmed.startswith(('```', '~~~')):
             flush()
-            out.append(_para('ABTableText', _bold(f'Step {m.group(1)}.'), _run(' ' + m.group(2))))
+            fence = trimmed[:3]
+            info = trimmed[3:]
+            continue
+        m = _STEP.match(re.sub(r'^(\s*)\*\*((?:(?:step|단계|步骤)\s*)?\d+\s*[.):：]?)\*\*', r'\1\2', line, flags=re.I))
+        if m:
+            flush()
+            # A blank line's worth of space before every step but the first.
+            gap = '<w:spacing w:before="240" w:after="0"/>' if steps else ''
+            steps += 1
+            out.append(_para('ABTableText', _bold(f'Step {m.group(1) or m.group(2)}.'),
+                             _inline(' ' + m.group(3), True), extra_ppr=gap))
         else:
             rest.append(line)
+    close()  # a fence the text never closes still ends the area
     flush()
     return ''.join(out)
 
@@ -958,8 +1213,8 @@ def target_info(s):
 
 
 def finding_table(f, item=None, task=''):
-    """One finding as ARTEX reported it: name and whether it is verified, description, the URLs and parameters,
-    the steps to reproduce it and the remediation."""
+    """One finding as ARTEX reported it: its name, severity and description, the facts ARTEX gave in a table, the
+    URLs and parameters where it occurs, the steps to reproduce it with the PoC and evidence, and the remediation."""
     # The last two columns, 위험도 and its value, are as wide together as the 파라미터 column below.
     widths = [1400, 560, TEXT_WIDTH - 4360, 1000, 1400]
     head = lambda text, merge='', span=None: (_para('ABTableHead', _run(text)), span or merge, LABEL_FILL)
@@ -968,32 +1223,95 @@ def finding_table(f, item=None, task=''):
     full = lambda content: (content, ('span', 5))
     styles = ['ABTableHead', 'ABTableCentre', 'ABTableText', 'ABTableText', 'ABTableText']
     severity = f['severity'].capitalize() if f['severity'] else '-'
+    tag = f'\n[ARTEX task {task}] #{f["id"]} {f["name"]}'
     rows = [
         [head('취약점 명'), (text(_run(item or OTHER)
-                    + _run(f'\n[ARTEX task {task} / finding {f["id"]}]', f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
+                    + _run(tag, f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>')),
           ('span', 2)), head('위험도'),
          centre(_run(severity, '<w:b/><w:color w:val="C00000"/>'))],
-        [head('설명'), (text(_run(f['name'])), ('span', 4))],
+        [head('취약점 설명'), (_prose(_part(f, 'overview') or f.get('summary') or '', '-'), ('span', 4))],
     ]
-    urls = _urls(f) or [('-', '-')]
+    urls = _scope_urls(f) or _urls(f) or [('-', '-')]
     rows.append([head('URL 및 파라미터', 'restart'), head('No'), head('관련 URL 또는 경로'),
                  head('파라미터', span=('span', 2))])
     for n, (path, params) in enumerate(urls, start=1):
         rows.append([('', 'cont', LABEL_FILL), _run(str(n)), (centre(_run(path)) if path == '-' else text(_run(path)), ''), (centre(_run(params or '-')), ('span', 2))])
-    detail = _steps(_section(f, 'reproduction steps', 'steps to reproduce', 'steps')) + _section_poc(f)
+    detail = _facts_table(f) + _steps(_part(f, 'reproduction')) + _evidence_area(f)
     rows.append([head('상세설명', span=('span', 5))])
     rows.append([full((detail or text(_run('-'))) + text(''))])  # a blank line before 대응방안
     rows.append([head('대응방안', span=('span', 5))])
-    rows.append([full(_prose(_section(f, 'remediation', 'recommendation', 'fix'), '-'))])
+    rows.append([full(_prose(_part(f, 'remediation'), '-'))])
     out = [_detail_borders(widths)]
     for r in rows:
         out.append('<w:tr>' + _cells_row(widths, r, styles) + '</w:tr>')
     return ''.join(out) + '</w:tbl>' + _para('ABTableText')
 
 
-def _section_poc(f):
-    body = _section(f, 'poc', 'proof of concept')
-    return _prose(body) if body else ''
+FACTS_FILL = 'E8E4D2'  # a warm grey, apart from the light grey of the other label cells
+FACTS_RULE = '7A7254'  # the same hue, darker, for the table's rules
+
+
+def _facts_table(f):
+    """상세설명's first block: a 핵심 정보 heading and a table of public API, login required, attack preconditions
+    and the reason for the impact, as ARTEX gave them. Dark rules; each label is centred dark grey bold on a pale warm grey."""
+    widths = [2000, TEXT_WIDTH - 200 - 2000]
+    rule = lambda side: f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="{FACTS_RULE}"/>'
+    items = [('공개 API 여부', (f.get('facts') or {}).get('public_api') or 'N/A'),  # not stated: does not apply
+             ('로그인 필요 여부', (f.get('facts') or {}).get('login') or 'N/A'),
+             ('공격 사전 조건', _fact(f, 'preconditions')), ('영향도', _fact(f, 'impact'))]
+    label = lambda text: (_para('ABTableCentre', _run(text, '<w:b/><w:color w:val="404040"/>')), '', FACTS_FILL)
+    rows = [[label(k), (_para('ABTableText', _inline(v, True)), '')] for k, v in items]
+    heading = _para('ABBody', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _bold(' 핵심 정보'),
+                    extra_ppr='<w:spacing w:before="80" w:after="60"/>')
+    out = [f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/><w:tblBorders>'
+           + ''.join(rule(side) for side in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
+           + '</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="50" w:type="dxa"/>'
+           '<w:left w:w="100" w:type="dxa"/><w:bottom w:w="50" w:type="dxa"/><w:right w:w="100" w:type="dxa"/>'
+           '</w:tblCellMar></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
+    out += ['<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, r, ['ABTableCentre', 'ABTableText']) + '</w:tr>'
+            for r in rows]
+    return heading + ''.join(out) + '</w:tbl>' + _para('ABTableText')
+
+
+def _part(f, key):
+    """One of ARTEX's report sections by name, found under its English, Korean or Chinese heading."""
+    got = (f.get('part') or {}).get(key)
+    return got if got is not None else _section(f, *PARTS[key])
+
+
+def _evidence_area(f):
+    """The evidence and PoC sections of the report, each in a box of its own under the steps."""
+    out = ''
+    for key, label in (('evidence', '증거'), ('poc', 'PoC')):
+        body = _part(f, key)
+        if body.strip():
+            out += _box(label, _box_lines(body))
+    return out
+
+
+_PARAM_MARK = re.compile(r'\s*(?:[|;,—–-]\s*)?(?:파라미터|매개변수|parameters?|params?|参数)\s*[:：]\s*(.+)$', re.I)
+_URLISH = re.compile(r'(?:https?://|/)\S')
+
+
+def _scope_urls(f):
+    """(url, parameters) for each line of the 영향 범위 section that names a URL or path, with its parameters when
+    the line says '파라미터: a, b'. Other lines are not URLs."""
+    out = []
+    for line in _part(f, 'affected_scope').splitlines():
+        line = line.strip().lstrip('-*+•').strip()
+        params = ''
+        m = _PARAM_MARK.search(line)
+        if m:
+            params, line = m.group(1).strip(' `*'), line[:m.start()]
+        url = line.strip(' `*|;,—–-')
+        if _URLISH.match(url.lstrip('`')) or re.search(r'https?://', url):
+            m2 = re.search(r'(?:https?://|/)[^\s`]+', url)
+            out.append((m2.group(0).rstrip('.,;)') if m2 else url, params))
+    return out
+
+
+def _fact(f, key):
+    return (f.get('facts') or {}).get(key) or '-'
 
 
 def detail(s):
@@ -1012,7 +1330,7 @@ def detail(s):
 def opinion(s):
     """The inspector's opinion, entered for each report, or the marked placeholder."""
     text = (s.get('inputs') or {}).get('opinion')
-    return _prose(text) if text else _para('ABBody', _needed_run('opinion'))
+    return _prose(text, markdown=False) if text else _para('ABBody', _needed_run('opinion'))
 
 
 def purpose(s):
@@ -1034,8 +1352,11 @@ def benefits(s):
 
 def provenance(s, data_sha256):
     r = s['run']
-    return (f'점검 실행 {r["key"]} · ARTEX task {r["task_id"]} · ARTEX {r["artex_version"]} · '
+    text = (f'점검 실행 {r["key"]} · ARTEX task {r["task_id"]} · ARTEX {r["artex_version"]} · '
             f'점검 프로파일 {r["profile"]} · 데이터 해시 {data_sha256}')
+    if s.get('waiver'):
+        text += f' · 가져온 task의 안전장치 항목을 담당자가 확인 후 발행함 (사유: {s["waiver"]["reason"]})'
+    return text
 
 
 def inspection_days(r):
@@ -1081,7 +1402,7 @@ def _cells_row(widths, cells, styles, borders='', fill=''):
         grid = f'<w:gridSpan w:val="{span}"/>' if span > 1 else ''
         out.append(f'<w:tc><w:tcPr><w:tcW w:w="{sum(widths[col:col + span])}" w:type="dxa"/>{grid}{vmerge}{borders}'
                    f'{cell_shd}<w:vAlign w:val="center"/></w:tcPr>'
-                   f'{content if content.startswith("<w:p>") else _para(styles[col], content)}</w:tc>')
+                   f'{content if content.startswith(("<w:p>", "<w:tbl>")) else _para(styles[col], content)}</w:tc>')
         col += span
     return ''.join(out)
 
@@ -1185,6 +1506,7 @@ def blocks(s, data_sha256, images=None, part=None):
     """The ready-made pieces a template can place. blocks.report is the whole report in the fixed outline
     (I. 개요 to IV. 점검결과 상세); blocks.cover is the cover page and blocks.toc the contents page, built from the
     report's headings. Logos need the document part they are added to."""
+    _reset_shape_ids()
     images = images or {}
     heads = []
     _, site_text = _input_runs(s, 'site_name')
@@ -1238,7 +1560,7 @@ def blocks(s, data_sha256, images=None, part=None):
     out['heading1'] = lambda text: Block(_para('ABHeading1', _run(text)))
     out['heading2'] = lambda text: Block(_para('ABHeading2', _run(text)))
     out['heading3'] = lambda text: Block(_para('ABHeading3', _run(text)))
-    out['text'] = lambda text: Block(_prose(text, ''))
+    out['text'] = lambda text: Block(_prose(text, '', markdown=False))
     out['code'] = lambda text: Block(''.join(_para('ABCode', _run(line) if line else '')
                                              for line in str(text).split('\n')))
     return out

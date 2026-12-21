@@ -366,11 +366,22 @@ def _report_findings(run):
         return []
 
 
-def _publish_context(form):
+def _gate_failures(run):
+    """(blocking, acceptable): why the run cannot yet have a final report, and which of that a person may accept
+    for a run the board did not start, so the Publish page can say so before anything is filled in."""
+    from reports.snapshot import ReportError, gate_split
+    try:
+        return gate_split(run)
+    except ReportError:
+        return [], []
+
+
+def _publish_context(form, run=None):
     """What the Publish page needs: the findings with their fields, and each saved checklist's items, which the
     page's script offers as the choices of each finding."""
     from reports.models import Checklist
     return {'finding_rows': form.finding_rows(), 'docx_fields': form.DOCX_FIELDS,
+            'gate': dict(zip(('blocking', 'acceptable'), _gate_failures(run) if run else ([], []))),
             'checklists': {str(c.pk): [{k: str(i.get(k) or '') for k in ('category', 'code', 'name', 'description',
                                                                           'importance')} for i in c.items]
                            for c in Checklist.objects.all()}}
@@ -390,7 +401,8 @@ def publish(request, pk):
             baseline = Run.objects.get(key=d['baseline']) if d['baseline'] else None
             from reports.render import chosen
             rep, _ = publish_report(run, actor(request), draft=d['draft'], baseline=baseline, inputs=d['inputs'],
-                                    template=chosen(d['template']), summary=d['summary'], docx=d['docx'])
+                                    template=chosen(d['template']), summary=d['summary'], docx=d['docx'],
+                                    waive=d['waive'])
             messages.success(request, f'Published {rep.kind} report {rep.report_id}.')
             return redirect('reports:detail', rep.pk)
         except Run.DoesNotExist:
@@ -401,7 +413,7 @@ def publish(request, pk):
             fail(request, exc)
     return form_page(request, form, 'Publish a report', subject=f'Run {run.key}',
                      back=reverse('runs:detail', args=[run.pk]), submit='Publish report', facts=_facts(run),
-                     template='runs/publish.html', extra=_publish_context(form),
+                     template='runs/publish.html', extra=_publish_context(form, run),
                      intro='A final report needs every finding to have verified, current evidence and the run '
                            'to have ended with its guardrails intact. A draft skips those checks and marks what is missing. '
                            'HTML, Markdown and JSON reports are always published; check "Also publish a Word report" to '

@@ -49,11 +49,12 @@ class GateFailed(ReportError):
 
 
 def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=None, template_dir=None, now=None,
-            data_dir=None, summary='', docx=True):
+            data_dir=None, summary='', docx=True, waive=''):
     """Render and write a report for run as actor, with the person-supplied inputs (ReportInputs). A final report
     needs every input; a draft shows the missing ones as placeholders. With docx=False the Word report is left out
     and the inputs, which only it uses, are neither needed nor kept. Returns (report, snapshot); raises GateFailed for
-    a final report whose gate does not pass."""
+    a final report whose gate does not pass. waive is a person's reason for accepting the checks a run the board did not
+    start cannot meet; it counts only for such a run, and the report and the audit log record it."""
     if not actor:
         raise ReportError('report: an actor is required')
     if baseline is not None and baseline.pk == run.pk:
@@ -62,7 +63,7 @@ def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=Non
         template_dir = template_dir or settings.REPORT_TEMPLATE_DIR
         template = load_template(template_dir) if template_dir else default_template()
     inputs = (inputs or ReportInputs()) if docx else ReportInputs()
-    snap = build(run, baseline, summary)
+    snap = build(run, baseline, summary, waive=waive)
     snap['docx'] = bool(docx)
     snap['inputs'] = inputs.record()
     if baseline is not None:
@@ -91,5 +92,7 @@ def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=Non
 
     detail = {'run_key': run.key, 'engagement': run.engagement, 'template': template.name,
               'data_sha256': snap.data_sha256, 'findings': len(snap['findings'])}
+    if snap.get('waiver'):
+        detail['waived'] = snap['waiver']
     report = Log(actor).do('report.publish', report_id(snap, template), detail, final)
     return report, snap

@@ -61,6 +61,16 @@ class AdminTests(FakeArtexTestCase):
         self.assertEqual(run.reports.count(), 2)
         self.assertIn('report.docx', run.reports.exclude(pk=report.pk).get().files)
 
+    def test_publish_page_lists_what_stops_a_final_report_up_front(self):
+        run = self.start()
+        run.request = {**(run.request or {}), 'imported': True, 'turbo': True}
+        run.save(update_fields=['request'])
+        page = self.client.get(reverse('runs:publish', args=[run.pk]))
+        self.assertContains(page, 'id="gate-notice"')
+        self.assertContains(page, 'not started by the board')
+        self.assertContains(page, 'id="gate-failures"')  # the page's script checks them before submitting
+        self.assertContains(page, 'id="publish-problems"')
+
     def test_import_an_existing_task(self):
         started = self.start()
         task_id = started.task_id

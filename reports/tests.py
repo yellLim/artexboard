@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.shared import Pt
 from django.contrib.auth.models import Permission, User
 from django.test import TestCase, override_settings
@@ -211,6 +212,162 @@ class SnapshotTests(TestCase):
         self.assertNotIn('<b>', xml)
 
 
+KO_REPORT = """# 취약점 이름
+## 개요
+로그인 API가 TLS 1.1을 허용합니다.
+## 영향 및 위험도
+중간 위험입니다.
+## 영향 범위
+- https://shop.example.test/api/login | 파라미터: id, pw
+- `/api/v2/orders` 파라미터: orderId
+## 핵심 정보
+- 공개 API 여부: 예
+- 로그인 필요 여부: N/A
+- 공격 사전 조건: 동일 네트워크
+- 영향도: 중간자 공격으로 세션 탈취 가능
+## 재현 절차
+Step 1. 대상에 접속한다.
+Step 2. 다음 요청을 보낸다.
+```
+GET /api/login?id=**' OR 1=1--**
+```
+## 증거
+### E-01 — 응답
+```
+HTTP/1.1 200
+```
+## 수정 권고
+TLS 1.2 이상만 허용
+"""
+
+ZH_REPORT = """## 概述
+登录接口存在注入。
+## 受影响范围
+- https://shop.example.test/api/login 参数: id
+## 复现步骤
+步骤1. 发送请求
+## 修复建议
+使用参数化查询
+"""
+
+
+class MultilingualReportTests(TestCase):
+    def test_korean_and_chinese_headings_are_found(self):
+        ko = parts(KO_REPORT)
+        self.assertEqual(ko['overview'], '로그인 API가 TLS 1.1을 허용합니다.')
+        self.assertIn('E-01', ko['evidence'])
+        self.assertEqual(ko['remediation'], 'TLS 1.2 이상만 허용')
+        zh = parts(ZH_REPORT)
+        self.assertEqual((zh['overview'], zh['remediation']), ('登录接口存在注入。', '使用参数化查询'))
+
+    def test_facts(self):
+        from .snapshot import facts, yes_no
+        got = facts(KO_REPORT, parts(KO_REPORT)['key_facts'])
+        self.assertEqual(got, {'public_api': 'Y', 'login': 'N/A', 'preconditions': '동일 네트워크',
+                               'impact': '중간자 공격으로 세션 탈취 가능'})
+        self.assertEqual(facts('| 로그인 여부 | 否 |\n| 공개 API 여부 | no |'), {'login': 'N', 'public_api': 'N'})
+        self.assertEqual(facts('登录: 是'), {'login': 'Y'})
+        self.assertEqual(yes_no('Maybe'), 'N/A')
+
+
+def all_text(doc):
+    """Every piece of text in the document, the text inside shapes too (python-docx's paragraph text leaves it out)."""
+    return '\n'.join(t.text or '' for t in doc.element.body.iter(qn('w:t')))
+
+
+def table_paragraphs(tables):
+    """The text of every paragraph in tables, tables inside cells too."""
+    out = []
+    for t in tables:
+        for c in t._cells:
+            out += [p.text for p in c.paragraphs]
+            out += table_paragraphs(c.tables)
+    return out
+
+
+class FindingTableTests(TempDataMixin, TestCase):
+    def table_text(self, report_md):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True, name='Login TLS', report=report_md)
+        report, snap = publish(run, 'alice', draft=True, inputs=full_for(run))
+        data = (self.data_dir / 'reports' / report.run.key / report.report_id / 'report.docx').read_bytes()
+        doc = Document(io.BytesIO(data))
+        xml = zipfile.ZipFile(io.BytesIO(data)).read('word/document.xml').decode()
+        return snap, doc, xml
+
+    def test_korean_report_fills_the_table(self):
+        snap, doc, xml = self.table_text(KO_REPORT)
+        cells = table_paragraphs(doc.tables)
+        text = '\n'.join(cells)
+        self.assertIn(f'[ARTEX task {snap["run"]["task_id"]}] #{snap["findings"][0]["id"]} Login TLS', text)
+        for want in ('취약점 설명', '로그인 API가 TLS 1.1을 허용합니다.', '공개 API 여부', '로그인 필요 여부', '공격 사전 조건',
+                     '동일 네트워크', '영향도', '중간자 공격으로 세션 탈취 가능', 'https://shop.example.test/api/login',
+                     'id, pw', '/api/v2/orders', 'orderId', 'Step 1.', 'Step 2.', 'TLS 1.2 이상만 허용'):
+            self.assertIn(want, text)
+        shapes = all_text(doc)
+        for want in ('PoC', '증거', 'E-01'):
+            self.assertIn(want, shapes)
+        self.assertIn('Y', cells)
+        self.assertIn('N/A', cells)
+        # The payload is bold red, and the markers are gone.
+        self.assertIn('<w:color w:val="C00000"/>', xml)
+        self.assertNotIn("**' OR", xml)
+        self.assertIn("&apos; OR 1=1--" if "&apos;" in xml else "' OR 1=1--", xml)
+
+    def test_findings_with_no_item_count_as_one_item_other(self):
+        run = make_run()
+        make_finding(run, '1', 'high', 'confirmed', 1, True)
+        make_finding(run, '2', 'low', 'confirmed', 1, True)
+        ids = [f['id'] for f in build(run)['findings']]
+        report, _ = publish(run, 'alice', draft=True,
+                            inputs=replace(FULL, finding_choices={i: (None, False) for i in ids}))
+        data = (self.data_dir / 'reports' / report.run.key / report.report_id / 'report.docx').read_bytes()
+        self.assertIn('총 1개 항목에서 2개의 취약점이 발견됨.', '\n'.join(docx_texts(data)))
+
+    def test_personal_data_in_evidence_is_masked(self):
+        from .docx import mask_pii
+        self.assertEqual(mask_pii('mail kim.minsu@example.com tel 010-1234-5678 rrn 900101-1234567 '
+                                  'card 1234-5678-9012-3456'),
+                         'mail ki***@example.com tel 010-****-5678 rrn 900101-1****** card 1234-****-****-3456')
+        self.assertEqual(mask_pii('order 20261215 id 12345'), 'order 20261215 id 12345')
+        _, doc, _ = self.table_text(KO_REPORT.replace('HTTP/1.1 200', '{"email":"kim.minsu@example.com","phone":"01012345678"}'))
+        text = all_text(doc)
+        self.assertIn('ki***@example.com', text)
+        self.assertIn('010-****-5678', text)
+        self.assertNotIn('kim.minsu', text)
+
+    def test_public_api_and_login_default_to_not_applicable(self):
+        _, doc, _ = self.table_text('## 개요\n설명\n## 재현 절차\nStep 1. x')
+        cells = table_paragraphs(doc.tables)
+        i = cells.index('공개 API 여부')
+        self.assertEqual(cells[i + 1], 'N/A')
+        self.assertEqual(cells[cells.index('로그인 필요 여부') + 1], 'N/A')
+        self.assertEqual(cells[cells.index('영향도') + 1], '-')
+
+    def test_markdown_is_applied_or_gone_and_nothing_says_empty(self):
+        md = ('## 개요\n**중요** 내용 `code` [링크](http://x.test)\n'
+              '## 수정 권고\n### 단기\n- 항목\n\n| 구분 | 조치 |\n|---|---|\n| 단기 | 허용 목록 |\n'
+              '## 증거\n### E-01\n| a | b |\n|---|---|\n| 1 | 2 |\n**굵게**\n'
+              '## 재현 절차\n**Step 1.** 시작\nStep 2. 끝\n')
+        snap, doc, xml = self.table_text(md)
+        text = all_text(doc)
+        for gone in ('###', '|---|', '**', '`'):
+            self.assertNotIn(gone, text)
+        self.assertNotIn('(empty)', text)
+        for want in ('중요', '링크 (http://x.test)', '단기', '허용 목록', 'E-01', '굵게', 'Step 1.', 'Step 2.'):
+            self.assertIn(want, text)
+        self.assertIn('<w:b/>', xml)
+        # a real Word table for the Markdown one in a cell
+        nested = [t for tb in doc.tables for c in tb._cells for t in c.tables]
+        self.assertTrue(any(c.text == '허용 목록' for t in nested for c in t._cells))
+
+    def test_chinese_report_fills_the_table(self):
+        _, doc, _ = self.table_text(ZH_REPORT)
+        text = '\n'.join(p.text for t in doc.tables for c in t._cells for p in c.paragraphs)
+        for want in ('登录接口存在注入。', 'https://shop.example.test/api/login', 'Step 1.', '使用参数化查询'):
+            self.assertIn(want, text)
+
+
 class PartsTests(TestCase):
     def test_parts_by_name(self):
         got = parts('## Overview\nA\n## Proof of Concept\n```\n## PoC not a heading\n```\n'
@@ -288,6 +445,60 @@ class PublishTests(TempDataMixin, TestCase):
         self.assertEqual(read_tail(), [])
         md = (self.data_dir / 'reports' / run.key / report.report_id / 'report.md').read_text()
         self.assertTrue(md.startswith('> **DRAFT: not for release.**'))
+
+    def test_an_imported_run_can_be_published_final_once_a_person_accepts_its_guardrails(self):
+        run = make_run()
+        run.request = {'imported': True, 'name': 'x'}
+        run.live = {'guards_ok': False, 'guards': ['turbo is on; the target gate is off'],
+                    'synced_at': '1970-01-01T00:00:01Z', 'coverage': {'enabled': True, 'complete': False}}
+        run.save()
+        make_finding(run, '1', 'high', 'confirmed', 1, True)
+        with self.assertRaises(GateFailed) as cm:
+            publish(run, 'alice', inputs=full_for(run))
+        self.assertEqual(len(cm.exception.failures), 3)  # the guardrails the board never set, ARTEX's, coverage
+        report, snap = publish(run, 'alice', inputs=full_for(run), waive='담당자 홍길동이 task 22 실행 기록을 확인함')
+        self.assertEqual(report.kind, 'final')
+        self.assertEqual(len(snap['waiver']['accepted']), 3)
+        entries = read_tail()  # the attempt, written before anything is done, carries the detail
+        self.assertEqual([e['phase'] for e in entries[:2]], ['ok', 'attempt'])
+        self.assertIn('담당자 홍길동이 task 22 실행 기록을 확인함', json.dumps(entries[1], ensure_ascii=False))
+        md = (self.data_dir / 'reports' / run.key / report.report_id / 'report.md').read_text()
+        self.assertIn('Accepted by the publisher', md)
+
+    def test_an_imported_finished_run_can_be_accepted_without_a_sync(self):
+        run = make_run(state=Run.State.FINISHED)
+        run.request = {'imported': True}
+        run.last_error = 'GET /api/tasks/22/outcome: 404 Not Found'
+        run.save()
+        make_finding(run, '1', 'high', 'confirmed', 1, True)
+        with self.assertRaises(GateFailed):
+            publish(run, 'alice', inputs=full_for(run))
+        report, snap = publish(run, 'alice', inputs=full_for(run), waive='저장된 내용 그대로 발행')
+        self.assertEqual(report.kind, 'final')
+        self.assertTrue(any('fully ingested' in x for x in snap['waiver']['accepted']))
+
+    def test_a_run_imported_before_the_flag_existed_is_still_seen_as_imported(self):
+        from .snapshot import gate_split
+        run = make_run(state=Run.State.FINISHED)
+        run.request = {'name': 'MDM_oneguard'}
+        run.save()
+        blocking, acceptable = gate_split(run)
+        self.assertEqual(len(blocking), 0)
+        self.assertEqual(len(acceptable), 2)  # not ingested, the guardrails the board never set
+
+    def test_accepting_does_not_help_a_run_the_board_started_or_bad_data(self):
+        run = make_run(state=Run.State.ACTIVE)
+        run.request = {'turbo': True, 'target_gate': False}
+        run.save()
+        make_finding(run, '1', 'high', 'confirmed', 1, False)
+        with self.assertRaises(GateFailed) as cm:
+            publish(run, 'alice', inputs=full_for(run), waive='ok')
+        self.assertEqual(len(cm.exception.failures), 3)  # not ingested, the request, no evidence
+        run.request = {'imported': True}
+        run.save()
+        with self.assertRaises(GateFailed) as cm:
+            publish(run, 'alice', inputs=full_for(run), waive='ok')
+        self.assertEqual(len(cm.exception.failures), 2)  # not ingested and no evidence cannot be accepted
 
     def test_own_baseline_refused(self):
         run = make_run()
@@ -380,7 +591,7 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertIn(('Artexboard Heading 3', '1.1. 기타'), texts)
         self.assertIn(('toc 3', '1.1. 기타'), texts)
         self.assertIn(('Artexboard Heading 1', 'IV. 점검결과 상세'), texts)
-        self.assertIn(('Artexboard Code', 'code {_{ x }_}'), [(p.style.name, p.text) for t in doc.tables for c in t._cells for p in c.paragraphs])
+        self.assertIn('code {_{ x }_}', all_text(doc))  # in a PoC box, as text and not as template syntax
         self.assertEqual(doc.sections[0].page_width, Document(io.BytesIO(a['report.docx'])).sections[0].page_width)
 
     def test_custom_template_places_blocks_with_code_styles(self):
@@ -508,7 +719,7 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertTrue(snap['excluded'])
         doc = Document(io.BytesIO(self.rendered(report)))
         text = '\n'.join(p.text for t in doc.tables for c in t._cells for p in c.paragraphs)
-        self.assertIn(f'[ARTEX task {snap["run"]["task_id"]} / finding {snap["findings"][0]["id"]}]', text)
+        self.assertIn(f'[ARTEX task {snap["run"]["task_id"]}] #{snap["findings"][0]["id"]} SQLi one', text)
         self.assertNotIn('untrusted', '\n'.join(p.text for p in doc.paragraphs))
         self.assertNotIn('데이터 해시', '\n'.join(p.text for p in doc.paragraphs))
         self.assertNotIn('제외된', '\n'.join(p.text for p in doc.paragraphs))
@@ -560,7 +771,7 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertEqual([c[4] for c in cells[:3]], ['취약', '-', '-'])
         self.assertEqual(len(cells), 3)  # no total row
         texts = [p.text for p in doc.paragraphs]
-        self.assertIn('『쇼핑몰』 웹 취약점 점검 결과 총 1개 항목에서 3개의 취약점이 발견됨.', texts)
+        self.assertIn('『쇼핑몰』 웹 취약점 점검 결과 총 2개 항목에서 3개의 취약점이 발견됨.', texts)  # the item and 기타
         with self.assertRaises(ReportError):
             ReportInputs(checklist=FULL.checklist, finding_choices={'1': (5, '노출')})
         with self.assertRaises(ReportError):
