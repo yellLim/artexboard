@@ -49,9 +49,10 @@ class GateFailed(ReportError):
 
 
 def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=None, template_dir=None, now=None,
-            data_dir=None, summary=''):
+            data_dir=None, summary='', docx=True):
     """Render and write a report for run as actor, with the person-supplied inputs (ReportInputs). A final report
-    needs every input; a draft shows the missing ones as placeholders. Returns (report, snapshot); raises GateFailed for
+    needs every input; a draft shows the missing ones as placeholders. With docx=False the Word report is left out
+    and the inputs, which only it uses, are neither needed nor kept. Returns (report, snapshot); raises GateFailed for
     a final report whose gate does not pass."""
     if not actor:
         raise ReportError('report: an actor is required')
@@ -60,14 +61,15 @@ def publish(run, actor, *, draft=False, baseline=None, inputs=None, template=Non
     if template is None:
         template_dir = template_dir or settings.REPORT_TEMPLATE_DIR
         template = load_template(template_dir) if template_dir else default_template()
-    inputs = inputs or ReportInputs()
+    inputs = (inputs or ReportInputs()) if docx else ReportInputs()
     snap = build(run, baseline, summary)
+    snap['docx'] = bool(docx)
     snap['inputs'] = inputs.record()
     if baseline is not None:
         _name_resolved(snap, baseline)
     if inputs.checklist:
         snap['checklist'] = inputs.checklist.snapshot()
-    absent = [f'missing input: {label}' for label in missing(snap['inputs'])]
+    absent = [f'missing input: {label}' for label in missing(snap['inputs'])] if docx else []
     ids = {f['id'] for f in snap['findings']}
     snap['choices'] = {k: v for k, v in inputs.choices().items() if k in ids}
     if absent:

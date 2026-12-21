@@ -25,7 +25,7 @@ from .errors import ServiceError, SyncError
 from .errors import VerifierError
 from .evidence import evidence_path, fetch_evidence, verify
 from .limit import track
-from .session import connect, find_run
+from .session import connect, ensure_here, find_run, other_artex
 
 MAX_ACTIVITY_PAGES = 50  # per sync; the cursor resumes next time
 STALE_AFTER = timedelta(minutes=30)  # no activity while running counts as stalled
@@ -62,6 +62,7 @@ def sync(ref, *, client=None, verifier=None, refresh=False, now=None):
     run = find_run(ref)
     if not run.task_id:
         raise ServiceError(f'run {run.key} has no ARTEX task yet (state {run.state})')
+    ensure_here(run, client.origin)
     if run.state in _DONE and not refresh:
         res.final = True
         res.guards_ok = run.live.get('guards_ok', True)
@@ -113,7 +114,9 @@ def sync(ref, *, client=None, verifier=None, refresh=False, now=None):
         try:
             outcome = client.outcome(run.task_id)
         except _FAILURES as exc:
-            errs.append(str(exc))
+            # A task started outside the board may have no outcome summary; its findings and report are enough.
+            if not ((run.request or {}).get('imported_from') and getattr(exc, 'status', None) == 404):
+                errs.append(str(exc))
         try:
             report = client.task_report(run.task_id)
         except _FAILURES as exc:
@@ -180,8 +183,8 @@ def sync_runs(keys=None, *, client=None, verifier=None, refresh=False, now=None)
     [(run, result or None, [error messages])]; a run whose guards are off counts as an error."""
     client = connect(client)
     if keys is None:
-        targets = list(Run.objects.exclude(task_id='').filter(state__in=(Run.State.ACTIVE, Run.State.FINISHED))
-                       .order_by('created_at'))
+        targets = [r for r in Run.objects.exclude(task_id='').filter(state__in=(Run.State.ACTIVE, Run.State.FINISHED))
+                   .order_by('created_at') if not other_artex(r, client.origin)]
     else:
         targets = [find_run(k) for k in keys]
     out = []

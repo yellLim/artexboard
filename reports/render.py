@@ -237,8 +237,10 @@ def render(snapshot, template):
         raise ReportError(f'report template {template.name}: {type(exc).__name__}: {exc}') from exc
     if snapshot.draft:
         md, html = _marked(md, html)
-    docx = template.docx.render(snapshot, snapshot.data_sha256)
-    return {'report.md': md.encode(), 'report.html': html.encode(), 'report.docx': docx, 'report.json': js.encode()}
+    files = {'report.md': md.encode(), 'report.html': html.encode(), 'report.json': js.encode()}
+    if snapshot.get('docx', True):
+        files['report.docx'] = template.docx.render(snapshot, snapshot.data_sha256)
+    return files
 
 
 DRAFT_MARK = 'DRAFT: not for release.'

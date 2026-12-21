@@ -828,7 +828,7 @@ class PublishFormTests(TestCase):
 
     def form(self, **post):
         from runs.forms import PublishForm
-        base = {'site_name': 's', 'client_name': 'c', 'opinion': 'o', 'checklist': self.cl.pk}
+        base = {'docx': 'on', 'site_name': 's', 'client_name': 'c', 'opinion': 'o', 'checklist': self.cl.pk}
         return PublishForm({**base, **post}, {'client_logo': self.upload(), 'performer_logo': self.upload()},
                            findings=self.FINDINGS)
 
@@ -848,3 +848,7 @@ class PublishFormTests(TestCase):
         self.assertIn('item_0', self.form(item_0='9', leak_0='on', item_1='0').errors)
         # A draft needs none of them.
         self.assertTrue(self.form(draft='on').is_valid())
+        # Without the Word report no input is read.
+        plain = self.form(docx='', item_0='9')
+        self.assertTrue(plain.is_valid())
+        self.assertEqual(plain.cleaned_data['inputs'].finding_choices, {})

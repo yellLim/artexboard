@@ -103,3 +103,26 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent, inhe
 /* A list whose cells are all centred, and a note above a table that needs room. */
 .table-centered th, .table-centered td { text-align: center; }
 .card > .form-note + .table-wrap { margin-top: 12px; }
+
+/* Publish page: the window that lists a checklist's items with their descriptions. */
+.field[hidden], .docx-only[hidden] { display: none; }
+.picker { width: min(46rem, 94vw); max-height: 80vh; padding: 16px; border: 1px solid var(--border, #ccc); border-radius: 8px; }
+.picker::backdrop { background: rgba(0, 0, 0, .4); }
+.picker-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.picker-head h2 { margin: 0; font-size: 1.1rem; }
+.picker input[type="search"] { width: 100%; margin-bottom: 10px; box-sizing: border-box; }
+.picker-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: 55vh; }
+.picker-list button { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--border, #ddd); background: none; cursor: pointer; font: inherit; color: inherit; }
+.picker-list button:hover, .picker-list button:focus-visible { background: rgba(0, 0, 0, .06); }
+.picker-list button.chosen { background: rgba(31, 56, 100, .12); }
+.picker-list span { display: block; margin-top: 3px; font-size: .88em; opacity: .75; white-space: pre-wrap; }
+.item-label { display: inline-block; margin-right: 6px; }
+
+/* A small icon next to a field's label; hovering or focusing it shows a warning. */
+.tip { position: relative; display: inline-block; cursor: help; color: #b45309; font-weight: 700; }
+.tip-text { display: none; position: absolute; left: 0; top: 1.6em; z-index: 20; width: min(26rem, 80vw); padding: 10px 12px;
+  border: 1px solid #b45309; border-radius: 6px; background: #fffbeb; color: #1f2937; font-weight: 400; font-size: .9rem;
+  line-height: 1.5; white-space: normal; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); }
+.tip:hover .tip-text, .tip:focus .tip-text, .tip:focus-within .tip-text { display: block; }
+
+.tip-text { white-space: pre-line; }

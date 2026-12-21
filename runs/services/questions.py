@@ -15,7 +15,7 @@ from core.text import line
 
 from .errors import InvalidInput, ServiceError
 from .lease import leased
-from .session import writer
+from .session import ensure_here, writer
 
 
 def open_question(run, intent_id):
@@ -50,6 +50,7 @@ def answer(actor, run_ref, intent_id, message, *, seq=None, client=None):
     w = writer(actor, client)
     log_err = None
     with leased(run_ref) as (run, lease):
+        ensure_here(run)
         q = open_question(run, intent_id)
         if q is None:
             raise ServiceError(f'run {run.key} has no open question for intent {intent_id}; sync run {run.key} first')

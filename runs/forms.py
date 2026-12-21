@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: MIT
 
 from django import forms
+from django.conf import settings
 
-from artex.client import MAX_EXTEND_SECONDS, MAX_MESSAGE_RUNES, MAX_WAIVER_RUNES
+from artex.client import Client, ArtexError, parse_origin, MAX_EXTEND_SECONDS, MAX_MESSAGE_RUNES, MAX_WAIVER_RUNES
 
 from reports.inputs import (
     MAX_IMAGE_BYTES, MAX_OPINION, MAX_SITE_NAME, ReportInputs, missing_fields)
 from reports.models import Checklist
 from reports.snapshot import ReportError
+
+from engagements.models import Engagement
 
 from .models import CheckProfile
 
@@ -24,6 +27,57 @@ class StartRunForm(forms.Form):
 
     def clean_hosts(self):
         return [h.strip() for h in self.cleaned_data['hosts'].splitlines() if h.strip()]
+
+
+class ImportTaskForm(forms.Form):
+    """An ARTEX task that already ran, recorded as a run so its report can be published. ARTEX is only read."""
+
+    artex_url = forms.CharField(required=False, max_length=300, label='ARTEX address',
+                                help_text='Where the task is, such as https://artex.example.com or '
+                                          'http://192.168.0.5:8787. Leave empty to use the ARTEX this board is '
+                                          'connected to.')
+    artex_password = forms.CharField(required=False, max_length=200, label='ARTEX password',
+                                     widget=forms.PasswordInput(render_value=False, attrs={'autocomplete': 'off'}),
+                                     help_text='Used once to read the task and never saved: not in the database, the '
+                                               'audit log or a report. Needed only with an address.')
+    task_id = forms.CharField(max_length=20, label='ARTEX task id', help_text='The number of a task in ARTEX.')
+    engagement = forms.ModelChoiceField(Engagement.objects.all(), to_field_name='slug',
+                                        help_text='The customer work the task belongs to.')
+    base_url = forms.CharField(max_length=2048, label='Target address',
+                               help_text='The site that was assessed, such as https://shop.example.com. It must be '
+                                         'inside the engagement scope.')
+    profile = forms.ModelChoiceField(CheckProfile.objects.all(), help_text='Only a label for the run: ARTEX is not '
+                                                                          'told and the task keeps its own settings.')
+
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['artex_url'].warning = (
+            'http:// 주소는 암호화되지 않아 비밀번호가 네트워크에 그대로 실립니다. 사내망이나 VPN 안에서만 쓰세요. '
+            '(https:// 주소가 있으면 그쪽이 가장 안전합니다.)\n\n'
+            '오류 발생 시 (plain http to a non-loopback host ...):\n'
+            '1. 실행 중인 서버를 Ctrl+C 로 끕니다.\n'
+            '2. 서버를 띄웠던 터미널에서 아래 두 줄을 실행해 재구동하세요.\n'
+            'export ARTEXBOARD_ALLOW_INSECURE_HTTP=true\n'
+            'venv/bin/python manage.py runserver 127.0.0.1:8001 --noreload\n'
+            '3. 새 주소 http://127.0.0.1:8001/ 로 접속해 다시 시도하세요. (ARTEX 주소와 비밀번호 환경변수가 필요한 '
+            '서버라면 그 export 도 같은 터미널에서 먼저 해 두세요.)')
+
+    def clean(self):
+        d = super().clean()
+        url, password = (d.get('artex_url') or '').strip(), d.get('artex_password') or ''
+        d['client'] = None
+        if url:
+            if not password:
+                self.add_error('artex_password', 'Give the password of the ARTEX at that address.')
+            else:
+                try:
+                    d['client'] = Client(parse_origin(url, settings.ARTEX_ALLOW_INSECURE_HTTP), password)
+                except ArtexError as exc:
+                    self.add_error('artex_url', str(exc))
+        elif password:
+            self.add_error('artex_url', 'Give the address this password belongs to.')
+        return d
 
 
 class ExtendForm(forms.Form):
@@ -80,10 +134,18 @@ class DecideForm(forms.Form):
 
 
 class PublishForm(forms.Form):
-    """A report's baseline and the inputs a person supplies for each report. A final report needs all of them."""
+    """A report's baseline and, for the Word report only, the inputs a person supplies. A final Word report needs
+    all of them; without it none are asked for."""
+
+    # The fields only the Word report uses: the page shows them while "Also publish a Word report" is checked.
+    DOCX_FIELDS = ('site_name', 'client_name', 'client_logo', 'performer_logo', 'checklist', 'opinion')
 
     draft = forms.BooleanField(required=False, help_text='A draft skips the quality gate and the required inputs, '
                                                           'and is not audited.')
+    docx = forms.BooleanField(required=False, label='Also publish a Word report (.docx)',
+                              help_text='The HTML, Markdown and JSON reports are always published. Check this to add a '
+                                        'Word report as well; the fields below, down to the findings table, are '
+                                        'used only for it, and a final one needs all of them.')
     baseline = forms.CharField(required=False, help_text='Optional. The run key of an earlier run of the same engagement '
                                                          '(shown on the run page); the report then adds a section on '
                                                          'what changed since it: new, fixed and changed findings.')
@@ -127,6 +189,9 @@ class PublishForm(forms.Form):
 
     def clean(self):
         d = super().clean()
+        if not d.get('docx'):
+            d['inputs'] = ReportInputs()
+            return d
         choices = {}
         checklist = d.get('checklist')
         for n, f in enumerate(self.findings):

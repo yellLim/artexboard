@@ -19,7 +19,7 @@ from engagements.enforce import blocked, resumable
 from ..models import Run
 from .errors import InvalidInput, ServiceError
 from .limit import note_control
-from .session import connect, writer
+from .session import connect, ensure_task_here, writer
 
 # ARTEX's 409 for a task whose limit was removed (timeout_seconds=0).
 NO_ARTEX_LIMIT = 'no timeout configured'
@@ -29,6 +29,7 @@ def _task_id(task_id):
     task_id = str(task_id)
     if not valid_id(task_id):
         raise InvalidID()
+    ensure_task_here(task_id)
     return task_id
 
 

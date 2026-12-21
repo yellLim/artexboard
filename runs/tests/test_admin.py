@@ -10,7 +10,7 @@ from django.urls import reverse
 
 from artex.fake import activity_dict, pending_dict
 from runs.models import Finding, Question, Run
-from runs.services import sync, tool_input_sha256
+from runs.services import ServiceError, sync, tool_input_sha256
 from scheduler import metrics
 
 from .base import ACTOR, FakeArtexTestCase
@@ -39,15 +39,75 @@ class AdminTests(FakeArtexTestCase):
     def test_publish_form_needs_inputs_for_a_final_report(self):
         run = self.start()
         url = reverse('runs:publish', args=[run.pk])
-        r = self.client.post(url, {'baseline': ''})
+        r = self.client.post(url, {'baseline': '', 'docx': 'on'})
         self.assertEqual(r.status_code, 200)
         for field in ('site_name', 'client_name', 'client_logo', 'performer_logo', 'opinion', 'checklist'):
             self.assertIn(field, r.context['form'].errors)
         self.assertEqual(r.context['form'].errors.keys() & {'baseline', 'draft'}, set())
         bad = SimpleUploadedFile('logo.png', b'not an image')
-        r = self.client.post(url, {'draft': 'on', 'client_logo': bad})
+        r = self.client.post(url, {'draft': 'on', 'docx': 'on', 'client_logo': bad})
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.context['form'].non_field_errors())
+
+    def test_publish_without_docx_asks_for_no_inputs_and_makes_no_docx(self):
+        run = self.start()
+        url = reverse('runs:publish', args=[run.pk])
+        r = self.client.post(url, {'draft': 'on'})
+        self.assertEqual(r.status_code, 302)
+        report = run.reports.get()
+        self.assertEqual(sorted(report.files), ['report.html', 'report.json', 'report.md'])
+        r = self.client.post(url, {'draft': 'on', 'docx': 'on'})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(run.reports.count(), 2)
+        self.assertIn('report.docx', run.reports.exclude(pk=report.pk).get().files)
+
+    def test_import_an_existing_task(self):
+        started = self.start()
+        task_id = started.task_id
+        started.delete()
+        page = self.client.get(reverse('runs:import'))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'class="tip"')  # the warning about plain http beside the address
+        r = self.client.post(reverse('runs:import'), {
+            'task_id': task_id, 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
+            'profile': self.profile.pk})
+        run = self.only_run()
+        self.assertRedirects(r, reverse('runs:detail', args=[run.pk]), fetch_redirect_response=False)
+        self.assertEqual((run.task_id, run.engagement), (task_id, 'acme-2026'))
+        self.assertIn('run.import', self.audit_text())
+        again = self.client.post(reverse('runs:import'), {
+            'task_id': task_id, 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
+            'profile': self.profile.pk})
+        self.assertEqual(again.status_code, 200)  # already a run: refused, not a second one
+        self.assertEqual(Run.objects.count(), 1)
+        out = self.client.post(reverse('runs:import'), {
+            'task_id': '999', 'engagement': 'acme-2026', 'base_url': 'https://elsewhere.test',
+            'profile': self.profile.pk})
+        self.assertEqual(out.status_code, 200)  # outside the engagement scope
+        self.assertEqual(Run.objects.count(), 1)
+
+    def test_import_from_another_artex_stays_read_only(self):
+        started = self.start()
+        task_id = started.task_id
+        started.delete()
+        other = self.fake.url  # the fake stands in for the other ARTEX
+        # Pretend the board is connected elsewhere: the import is from `other`, typed into the form.
+        self.configure(None, ARTEX_URL='http://127.0.0.1:1')
+        r = self.client.post(reverse('runs:import'), {
+            'artex_url': other, 'artex_password': self.fake.password, 'task_id': task_id,
+            'engagement': 'acme-2026', 'base_url': 'https://app.example.test', 'profile': self.profile.pk})
+        run = self.only_run()
+        self.assertRedirects(r, reverse('runs:detail', args=[run.pk]), fetch_redirect_response=False)
+        self.assertEqual(run.request['imported_from'], other.rstrip('/'))
+        self.assertNotIn(self.fake.password, self.audit_text())
+        page = self.client.get(reverse('runs:detail', args=[run.pk]))
+        self.assertContains(page, 'another ARTEX')
+        self.assertFalse(page.context['can_sync'] or page.context['can_control'])
+        with self.assertRaises(ServiceError):
+            sync(run.key)  # the connected ARTEX is not where this task lives
+        self.assertEqual(self.client.post(reverse('runs:import'), {
+            'artex_url': other, 'task_id': '1', 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
+            'profile': self.profile.pk}).status_code, 200)  # an address needs its password
 
     def test_publish_page_shows_the_finding_choices(self):
         run = self.start()
@@ -56,6 +116,8 @@ class AdminTests(FakeArtexTestCase):
         self.assertContains(r, 'enctype="multipart/form-data"')
         self.assertContains(r, 'name="site_name"')
         self.assertContains(r, 'checklist-items')
+        self.assertContains(r, 'item-dialog')
+        self.assertContains(r, 'name="docx"')
         self.assertContains(r, 'js/publish.js')
 
     def test_start_run(self):

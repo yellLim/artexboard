@@ -39,6 +39,27 @@ def writer(actor, client=None):
     return Writer(client, Log(actor), health['version'])
 
 
+def other_artex(run, origin=None):
+    """The origin of the ARTEX a run was imported from when that is not the one the board is connected to (or the
+    one named by origin), else ''. Such a run is read-only here: its task id means something else on this ARTEX."""
+    saved = str((run.request or {}).get('imported_from') or '').rstrip('/').lower()
+    if not saved:
+        return ''
+    here = str(origin or current().url or '').rstrip('/').lower()
+    return saved if saved != here else ''
+
+
+def ensure_here(run, origin=None):
+    if other := other_artex(run, origin):
+        raise ServiceError(f'run {run.key} was imported from {other}, which is not the ARTEX this board is connected '
+                           'to: it can only be read and published, not synced, controlled or tested from here')
+
+
+def ensure_task_here(task_id):
+    for run in Run.objects.filter(task_id=str(task_id)):
+        ensure_here(run)
+
+
 def find_run(ref, lock=False):
     """A run by key or by ARTEX task id. lock takes a row lock; call it inside a transaction."""
     ref = str(ref or '')

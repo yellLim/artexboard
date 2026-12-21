@@ -17,10 +17,11 @@ from core.pages import Filters, form_page, paginate, stamp
 from core.text import clean, line
 
 from .. import services
-from ..forms import ExtendForm, PublishForm, StartRunForm, StopForm
+from ..forms import ExtendForm, ImportTaskForm, PublishForm, StartRunForm, StopForm
 from ..models import Run
 from ..overview import question_text
 from ..services import budget, limit
+from ..services.session import other_artex
 from .approvals import rows as approval_rows
 from .common import FAILURES, SEVERITY_RANK, actor, fail, need, pos_int, pretty
 
@@ -200,9 +201,11 @@ def detail(request, pk):
         'approvals': pos_int(live.get('pending_approvals')) if held_error else 0,
         'can_decide': user.has_perm('runs.decide_approval'),
         'request_json': pretty(run.request), 'outcome_json': pretty(run.outcome),
-        'can_control': bool(run.task_id) and run.state == Run.State.ACTIVE and user.has_perm('runs.control_run'),
+        'other_artex': other_artex(run),
+        'can_control': bool(run.task_id) and run.state == Run.State.ACTIVE and not other_artex(run)
+        and user.has_perm('runs.control_run'),
         'can_submit': services.needs_submit(run) and user.has_perm('runs.start_run'),
-        'can_sync': bool(run.task_id),
+        'can_sync': bool(run.task_id) and not other_artex(run),
         'can_publish': run.state in (Run.State.INGESTED, Run.State.REPORTED, Run.State.FINISHED, Run.State.ACTIVE)
         and user.has_perm('runs.publish_report'),
         'can_answer': user.has_perm('runs.answer_question'),
@@ -286,6 +289,37 @@ def start(request):
 
 
 @member
+def import_task(request):
+    need(request, 'start_run')
+    form = ImportTaskForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        d = form.cleaned_data
+        try:
+            run = services.import_task(actor(request), d['task_id'], profile=d['profile'],
+                                       engagement=d['engagement'].slug, base_url=d['base_url'], client=d['client'])
+        except FAILURES as exc:
+            fail(request, exc)
+        else:
+            try:
+                _, _, errors = services.sync_runs([run.key], client=d['client'])[0]
+                if errors:
+                    raise services.ServiceError('; '.join(errors))
+                messages.success(request, f'Imported ARTEX task {run.task_id} as run {run.key}.')
+            except FAILURES as exc:
+                messages.warning(request, f'Imported ARTEX task {run.task_id} as run {run.key}, but reading it '
+                                          f'stopped: {line(str(exc), 400)}')
+            return redirect('runs:detail', run.pk)
+    return form_page(request, form, 'Import an ARTEX task', submit='Import task', back=reverse('runs:list'),
+                     subject='Runs',
+                     intro='Use this for a task that was started in ARTEX, not by the board, on the connected ARTEX '
+                           'or on another one (give its address and password). The board only reads it (nothing is '
+                           'written to ARTEX), then lists its findings so you can publish a report. The board did '
+                           'not start it, so its guardrails (turbo off, target gate on) are not guaranteed: a run '
+                           'page warning says when they were off. A task from another ARTEX stays read-only: it '
+                           'cannot be synced again, controlled or retested from here.')
+
+
+@member
 def extend(request, pk):
     need(request, 'control_run')
     run = get_object_or_404(Run, pk=pk)
@@ -336,9 +370,10 @@ def _publish_context(form):
     """What the Publish page needs: the findings with their fields, and each saved checklist's items, which the
     page's script offers as the choices of each finding."""
     from reports.models import Checklist
-    label = lambda i: ' · '.join(x for x in (i.get('category'), i.get('code'), i['name']) if x)
-    return {'finding_rows': form.finding_rows(),
-            'checklists': {str(c.pk): [label(i) for i in c.items] for c in Checklist.objects.all()}}
+    return {'finding_rows': form.finding_rows(), 'docx_fields': form.DOCX_FIELDS,
+            'checklists': {str(c.pk): [{k: str(i.get(k) or '') for k in ('category', 'code', 'name', 'description',
+                                                                          'importance')} for i in c.items]
+                           for c in Checklist.objects.all()}}
 
 
 @member
@@ -355,7 +390,7 @@ def publish(request, pk):
             baseline = Run.objects.get(key=d['baseline']) if d['baseline'] else None
             from reports.render import chosen
             rep, _ = publish_report(run, actor(request), draft=d['draft'], baseline=baseline, inputs=d['inputs'],
-                                    template=chosen(d['template']), summary=d['summary'])
+                                    template=chosen(d['template']), summary=d['summary'], docx=d['docx'])
             messages.success(request, f'Published {rep.kind} report {rep.report_id}.')
             return redirect('reports:detail', rep.pk)
         except Run.DoesNotExist:
@@ -368,6 +403,7 @@ def publish(request, pk):
                      back=reverse('runs:detail', args=[run.pk]), submit='Publish report', facts=_facts(run),
                      template='runs/publish.html', extra=_publish_context(form),
                      intro='A final report needs every finding to have verified, current evidence and the run '
-                           'to have ended with its guardrails intact, and the inputs below (site name, client, both '
-                           'logos, the checklist and the inspector opinion). A draft '
-                           'skips those checks and marks what is missing.')
+                           'to have ended with its guardrails intact. A draft skips those checks and marks what is missing. '
+                           'HTML, Markdown and JSON reports are always published; check "Also publish a Word report" to '
+                           'add a Word one, which also needs the inputs below it (site name, client, both logos, the '
+                           'checklist and the inspector opinion).')

@@ -10,6 +10,7 @@ app_name = 'runs'
 urlpatterns = [
     path('runs/', run.run_list, name='list'),
     path('runs/start/', run.start, name='start'),
+    path('runs/import/', run.import_task, name='import'),
     path('runs/bulk/', run.bulk, name='bulk'),
     path('runs/<int:pk>/', run.detail, name='detail'),
     path('runs/<int:pk>/extend/', run.extend, name='extend'),

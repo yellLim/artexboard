@@ -8,7 +8,7 @@
   <div><h1>Runs</h1><p class="subtitle">Each run is one ARTEX task started from a check profile.</p></div>
   <div class="actions">
     <a class="btn light" href="{% url 'runs:approvals' %}">Approvals</a>
-    {% if can_start %}<a class="btn" href="{% url 'runs:start' %}">Start a run</a>{% endif %}
+    {% if can_start %}<a class="btn light" href="{% url 'runs:import' %}">Import an ARTEX task</a> <a class="btn" href="{% url 'runs:start' %}">Start a run</a>{% endif %}
   </div>
 </div>
 {% include "partials/filters.html" %}

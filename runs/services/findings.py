@@ -9,7 +9,7 @@ from core.text import has_control
 
 from ..models import Finding
 from .errors import InvalidInput
-from .session import writer
+from .session import ensure_here, writer
 
 STATUSES = ('pending', 'in_progress', 'confirmed', 'resolved', 'fixed', 'false_positive', 'ignored', 'duplicate',
             'risk_accepted')
@@ -43,6 +43,7 @@ def _testable(f):
 
 def retest(actor, f: Finding, notes='', *, client=None):
     """Start ARTEX's retester on the finding. Returns {retest, created}; created is False when one was running."""
+    ensure_here(f.run)
     notes = _text(notes, 'notes')
     detail = _target(f)
     _testable(f)
@@ -56,6 +57,7 @@ def retest(actor, f: Finding, notes='', *, client=None):
 def deepen(actor, f: Finding, description, *, client=None):
     """A high-priority intent, written by a person, to dig further into the finding. It resumes or queues the task
     the finding came from, so its engagement must still allow testing."""
+    ensure_here(f.run)
     description = _text(description, 'a description', required=True)
     detail = _target(f)
     _testable(f)

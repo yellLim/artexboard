@@ -24,8 +24,12 @@
   </div>
 </div>
 
-{% if guard_broken or last_error or approvals %}
+{% if guard_broken or last_error or approvals or other_artex %}
 <ul class="queue">
+  {% if other_artex %}
+  <li class="queue-item"><div class="queue-kind">Imported</div>
+    <div><p>This run was read from another ARTEX ({{ other_artex }}), not the one this board is connected to. It can be published, but not synced again, controlled or retested here.</p></div><div></div></li>
+  {% endif %}
   {% if guard_broken %}
   <li class="queue-item red"><div class="queue-kind">Guardrail broken</div>
     <div><p>ARTEX reports for task {{ run.task_id }}: {{ guard_text }}. Fix it in ARTEX, or stop the task.</p></div>

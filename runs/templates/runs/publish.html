@@ -4,6 +4,7 @@
 {% load static %}
 
 {% block after_fields %}
+<div class="docx-only">
 <p class="form-note muted small">점검 기준(체크리스트)은 CSV로 올립니다: <a href="{% url 'reports:checklist_new' %}">Reports → Checklists → Upload a checklist</a> (CSV 템플릿 다운로드 포함). 올린 뒤 이 페이지를 새로고침하면 위 Checklist 목록에 나옵니다.</p>
 <h2>Findings in the report</h2>
 <p class="form-note muted small">For each finding, pick the checklist item it belongs to (the items of the checklist chosen above). A finding with no item is listed as 기타. An item chosen for several findings is numbered (1), (2) in the report.</p>
@@ -16,7 +17,7 @@
   {% for row in finding_rows %}
     <tr>
       <td data-label="Finding">{{ row.name }}</td><td data-label="Severity">{{ row.severity }}</td>
-      <td data-label="Checklist item">{{ row.item.errors }}{{ row.item }}</td>
+      <td data-label="Checklist item">{{ row.item.errors }}{{ row.item }}<span class="item-label"></span> <button type="button" class="btn light small ab-pick" hidden>항목 선택</button></td>
       <td data-label="정보유출">{{ row.leak.errors }}{{ row.leak }}</td>
     </tr>
   {% endfor %}
@@ -24,6 +25,16 @@
 </table>
 </div>
 {% else %}<p class="muted">This run has no findings to list.</p>{% endif %}
+</div>
+<dialog id="item-dialog" class="picker" aria-labelledby="item-dialog-title">
+  <div class="picker-head">
+    <h2 id="item-dialog-title">점검 기준 항목 선택</h2>
+    <button type="button" class="btn light small" id="item-close">닫기</button>
+  </div>
+  <input type="search" id="item-search" placeholder="항목명, 코드, 설명으로 검색" autocomplete="off" aria-label="항목 검색">
+  <ul id="item-list" class="picker-list"></ul>
+</dialog>
 {{ checklists|json_script:"checklist-items" }}
+{{ docx_fields|json_script:"docx-fields" }}
 <script src="{% static 'js/publish.js' %}"></script>
 {% endblock %}
