@@ -4,10 +4,10 @@
 {% if draft %}> **DRAFT: not for release.** The quality gate did not pass:
 {% for g in gate_failures %}> - {{ g }}
 {% endfor %}
-{% endif %}{% if waiver %}> **Accepted by the publisher:** this run was not started by the board, so these checks could not be met, and a person accepted them: {{ waiver.reason|code }}
-{% for g in waiver.accepted %}> - {{ g }}
-{% endfor %}
 {% endif %}# Security assessment report
+{% if run.guardrail_note %}
+> **Note:** {{ run.guardrail_note }}
+{% endif %}
 
 - **Engagement:** {{ run.engagement|code }}
 - **Target:** {{ run.base_url|code }}

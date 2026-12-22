@@ -14,6 +14,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from unittest.mock import patch
+
 from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Pt
@@ -336,6 +338,53 @@ class FindingTableTests(TempDataMixin, TestCase):
         self.assertIn('010-****-5678', text)
         self.assertNotIn('kim.minsu', text)
 
+    def test_a_table_in_a_box_is_a_real_table_with_rules_only(self):
+        md = '| 항목 | 값 |\n|---|---|\n| 메일 | kim.minsu@example.com |\n| 번호 | 1 |\n\n끝'
+        for ruled in (False, True):  # the rounded shape, and the ruled paragraphs a long box falls back to
+            with patch.object(docx_module, 'ROUNDED', not ruled):
+                xml = docx_module._box('증거', docx_module._box_lines(md))
+            self.assertEqual(xml.count('<w:tbl>'), 1)
+            table = xml[xml.index('<w:tbl>'):xml.index('</w:tbl>')]
+            self.assertNotIn('<w:shd', table)  # no fill: only the rules
+            self.assertIn('insideV', table)
+            self.assertIn('ki***@example.com', table)  # masked
+            self.assertNotIn('kim.minsu', xml)
+            self.assertEqual(table.count('<w:tr>'), 3)
+            self.assertIn('끝', xml)
+        self.assertIn('<wps:txbx><w:txbxContent>', docx_module._box('증거', docx_module._box_lines(md)))
+
+    def test_a_facts_table_with_nothing_in_it_is_half_width_with_equal_centred_columns(self):
+        from .docx import _facts_table
+        bare = _facts_table({})
+        grid = [int(w) for w in re.findall(r'<w:gridCol w:w="(\d+)"/>', bare)]
+        self.assertEqual(grid[0], grid[1])
+        self.assertAlmostEqual(sum(grid) / (docx_module.TEXT_WIDTH - 200), 0.5, places=1)
+        self.assertEqual(bare.count('w:val="ABTableCentre"'), 8)  # labels and values
+        full = _facts_table({'facts': {'public_api': 'Y'}})
+        self.assertNotEqual(sum(int(w) for w in re.findall(r'<w:gridCol w:w="(\d+)"/>', full)), sum(grid))
+        self.assertEqual(full.count('w:val="ABTableCentre"'), 4)
+
+    def test_html_draws_fenced_blocks_and_hides_the_evidence_pointer(self):
+        from .snapshot import EVIDENCE_POINTER, blocks, sections
+        got = blocks('Step 1. a\n```poc\nGET /?q=**x**\n```\nStep 2. b\n```evidence\nHTTP/1.1 200 OK\n```')
+        self.assertEqual([b['kind'] for b in got], ['text', 'code', 'text', 'code'])
+        self.assertEqual([b.get('label') for b in got if b['kind'] == 'code'], ['PoC', '증거'])
+        self.assertEqual(got[1]['segments'], [{'t': 'GET /?q=', 'p': False}, {'t': 'x', 'p': True}])
+        self.assertNotIn('```', str(got))
+        tab = blocks('앞\n| 항목 | 값 |\n|---|:--:|\n| a | 1 |\n| b |\n끝')
+        self.assertEqual([b['kind'] for b in tab], ['text', 'table', 'text'])
+        self.assertEqual((tab[1]['head'], tab[1]['rows']), (['항목', '값'], [['a', '1'], ['b', '']]))
+        secs = sections('## 증거\n' + EVIDENCE_POINTER + '.\n## 수정 권고\nfix')
+        self.assertEqual([s['hidden'] for s in secs], [True, False])
+        self.assertFalse(sections('## 증거\nreal log')[0]['hidden'])
+
+    def test_the_evidence_pointer_line_gets_no_box(self):
+        from .docx import EVIDENCE_POINTER, _evidence_area
+        for body in (EVIDENCE_POINTER, EVIDENCE_POINTER + '.', '  ' + EVIDENCE_POINTER + '. \n'):
+            self.assertEqual(_evidence_area({'part': {'evidence': body, 'poc': ''}}), '', repr(body))
+        self.assertIn('실제 증거', _evidence_area({'part': {'evidence': '실제 증거 로그', 'poc': ''}}))
+        self.assertIn('PoC', _evidence_area({'part': {'evidence': EVIDENCE_POINTER, 'poc': 'curl x'}}))
+
     def test_public_api_and_login_default_to_not_applicable(self):
         _, doc, _ = self.table_text('## 개요\n설명\n## 재현 절차\nStep 1. x')
         cells = table_paragraphs(doc.tables)
@@ -446,59 +495,57 @@ class PublishTests(TempDataMixin, TestCase):
         md = (self.data_dir / 'reports' / run.key / report.report_id / 'report.md').read_text()
         self.assertTrue(md.startswith('> **DRAFT: not for release.**'))
 
-    def test_an_imported_run_can_be_published_final_once_a_person_accepts_its_guardrails(self):
+    def test_an_imported_run_is_not_asked_for_the_boards_guardrails_or_coverage(self):
         run = make_run()
         run.request = {'imported': True, 'name': 'x'}
-        run.live = {'guards_ok': False, 'guards': ['turbo is on; the target gate is off'],
-                    'synced_at': '1970-01-01T00:00:01Z', 'coverage': {'enabled': True, 'complete': False}}
+        run.live = {'guards_ok': True, 'synced_at': '1970-01-01T00:00:01Z',
+                    'coverage': {'enabled': True, 'complete': False}}
         run.save()
         make_finding(run, '1', 'high', 'confirmed', 1, True)
-        with self.assertRaises(GateFailed) as cm:
-            publish(run, 'alice', inputs=full_for(run))
-        self.assertEqual(len(cm.exception.failures), 3)  # the guardrails the board never set, ARTEX's, coverage
-        report, snap = publish(run, 'alice', inputs=full_for(run), waive='담당자 홍길동이 task 22 실행 기록을 확인함')
+        report, _ = publish(run, 'alice', inputs=full_for(run))
         self.assertEqual(report.kind, 'final')
-        self.assertEqual(len(snap['waiver']['accepted']), 3)
-        entries = read_tail()  # the attempt, written before anything is done, carries the detail
-        self.assertEqual([e['phase'] for e in entries[:2]], ['ok', 'attempt'])
-        self.assertIn('담당자 홍길동이 task 22 실행 기록을 확인함', json.dumps(entries[1], ensure_ascii=False))
-        md = (self.data_dir / 'reports' / run.key / report.report_id / 'report.md').read_text()
-        self.assertIn('Accepted by the publisher', md)
 
-    def test_an_imported_finished_run_can_be_accepted_without_a_sync(self):
+    def test_an_imported_run_that_ran_with_guardrails_off_is_final_and_html_md_say_so_but_word_does_not(self):
+        run = make_run()
+        run.request = {'imported': True, 'name': 'x'}
+        run.live = {'guards_ok': False, 'guard_issues': ['turbo is on', 'the target gate is off'],
+                    'synced_at': '1970-01-01T00:00:01Z'}
+        run.save()
+        make_finding(run, '1', 'high', 'confirmed', 1, True)
+        report, snap = publish(run, 'alice', inputs=full_for(run))
+        self.assertEqual(report.kind, 'final')
+        note = 'ran in ARTEX with its guardrails off: turbo is on; the target gate is off'
+        base = self.data_dir / 'reports' / run.key / report.report_id
+        self.assertIn(note, (base / 'report.md').read_text())
+        self.assertIn(note, (base / 'report.html').read_text())
+        self.assertNotIn('guardrails off', all_text(Document(str(base / 'report.docx'))))
+        self.assertNotIn('turbo', all_text(Document(str(base / 'report.docx'))).lower())
+
+    def test_an_imported_run_not_yet_ingested_is_blocked_until_it_is_synced(self):
         run = make_run(state=Run.State.FINISHED)
         run.request = {'imported': True}
         run.last_error = 'GET /api/tasks/22/outcome: 404 Not Found'
         run.save()
         make_finding(run, '1', 'high', 'confirmed', 1, True)
-        with self.assertRaises(GateFailed):
+        with self.assertRaises(GateFailed) as cm:
             publish(run, 'alice', inputs=full_for(run))
-        report, snap = publish(run, 'alice', inputs=full_for(run), waive='저장된 내용 그대로 발행')
-        self.assertEqual(report.kind, 'final')
-        self.assertTrue(any('fully ingested' in x for x in snap['waiver']['accepted']))
+        self.assertEqual(len(cm.exception.failures), 2)
 
     def test_a_run_imported_before_the_flag_existed_is_still_seen_as_imported(self):
-        from .snapshot import gate_split
-        run = make_run(state=Run.State.FINISHED)
+        from .snapshot import gate_for
+        run = make_run(state=Run.State.INGESTED)
         run.request = {'name': 'MDM_oneguard'}
         run.save()
-        blocking, acceptable = gate_split(run)
-        self.assertEqual(len(blocking), 0)
-        self.assertEqual(len(acceptable), 2)  # not ingested, the guardrails the board never set
+        self.assertEqual(gate_for(run), [])
 
-    def test_accepting_does_not_help_a_run_the_board_started_or_bad_data(self):
+    def test_a_run_the_board_started_with_bad_settings_is_blocked(self):
         run = make_run(state=Run.State.ACTIVE)
         run.request = {'turbo': True, 'target_gate': False}
         run.save()
         make_finding(run, '1', 'high', 'confirmed', 1, False)
         with self.assertRaises(GateFailed) as cm:
-            publish(run, 'alice', inputs=full_for(run), waive='ok')
+            publish(run, 'alice', inputs=full_for(run))
         self.assertEqual(len(cm.exception.failures), 3)  # not ingested, the request, no evidence
-        run.request = {'imported': True}
-        run.save()
-        with self.assertRaises(GateFailed) as cm:
-            publish(run, 'alice', inputs=full_for(run), waive='ok')
-        self.assertEqual(len(cm.exception.failures), 2)  # not ingested and no evidence cannot be accepted
 
     def test_own_baseline_refused(self):
         run = make_run()
@@ -967,6 +1014,20 @@ class ChecklistTests(TestCase):
                          ['순서', '구분', '항목명', '설명', '중요도'])
         self.assertEqual(self.table_text('구분코드,항목명,설명', 'A,n,d')[1][-4:], ['순서', '구분코드', '항목명', '설명'])
         self.assertEqual(self.table_text('항목명,설명', 'n,d')[1][-3:], ['순서', '항목명', '설명'])
+
+    def test_table_is_9pt_with_proportional_columns_and_no_repeated_header(self):
+        xml, _ = self.table_text('구분코드,항목명,설명,중요도', 'A,n,d,5')
+        self.assertNotIn('<w:tblHeader/>', xml)
+        self.assertNotIn('ABTableText', xml.split('</w:tbl>')[0])  # 10 pt styles are not used inside the table
+        grid = [int(w) for w in re.findall(r'<w:gridCol w:w="(\d+)"/>', xml)]
+        self.assertEqual(sum(grid), docx_module.TEXT_WIDTH)
+        share = [1.27, 1.75, 3.73, 8.75, 1.5]  # 순서, 구분코드, 항목명, 설명, 중요도
+        self.assertEqual(len(grid), 5)
+        for w, part in zip(grid, share):
+            self.assertAlmostEqual(w / sum(grid), part / sum(share), places=3)
+        self.assertEqual(xml.count('w:val="ABSmallerText"'), 1)  # the description's cell, 8 pt
+        self.assertTrue(any(row[0] == 'ABSmallerText' and 'w:val="16"' in row[4] for row in docx_module.STYLES))
+        self.assertTrue(any(row[0] == 'ABSmallText' and 'w:val="18"' in row[4] for row in docx_module.STYLES))
 
     def test_same_category_in_a_row_is_merged(self):
         xml, _ = self.table_text('구분,항목명,설명', 'W,a,d', 'W,b,d', 'X,c,d', 'W,e,d', ',f,d')

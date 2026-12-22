@@ -30,7 +30,7 @@ from lxml import etree
 from markupsafe import Markup, escape
 
 from .inputs import FIELDS, image_size
-from .snapshot import PARTS, TIME_FORMAT, ReportError
+from .snapshot import EVIDENCE_POINTER, PARTS, TIME_FORMAT, ReportError, block_label as _block_label, is_pointer as _is_pointer
 
 MAX_DOCX_BYTES = 32 << 20
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -168,6 +168,18 @@ STYLES = (
     ('ABTableCentre', 'Artexboard Table Centred Text', 'paragraph',
      '<w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/>',
      f'{_fonts(FONT)}<w:sz w:val="20"/><w:szCs w:val="20"/>'),
+    ('ABSmallText', 'Artexboard Small Table Text', 'paragraph',
+     '<w:spacing w:before="0" w:after="0"/>',
+     f'{_fonts(FONT)}<w:sz w:val="18"/><w:szCs w:val="18"/>'),
+    ('ABSmallerText', 'Artexboard Smaller Table Text', 'paragraph',
+     '<w:spacing w:before="0" w:after="0"/>',
+     f'{_fonts(FONT)}<w:sz w:val="16"/><w:szCs w:val="16"/>'),
+    ('ABSmallCentre', 'Artexboard Small Table Centred Text', 'paragraph',
+     '<w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/>',
+     f'{_fonts(FONT)}<w:sz w:val="18"/><w:szCs w:val="18"/>'),
+    ('ABSmallHead', 'Artexboard Small Table Column Head', 'paragraph',
+     '<w:keepNext/><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/>',
+     f'{_fonts(FONT)}<w:b/><w:color w:val="{COVER_ACCENT}"/><w:sz w:val="18"/><w:szCs w:val="18"/>'),
     ('ABSlot', 'Artexboard Image Slot', 'paragraph',
      '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>',
      f'{_fonts(FONT_EAST_ASIA)}<w:sz w:val="18"/><w:szCs w:val="18"/>'),
@@ -377,8 +389,9 @@ def _table_cells(line):
     return [c.strip() for c in line.strip().strip('|').split('|')]
 
 
-def _md_table(rows, mask=False, width=TEXT_WIDTH - 200):
-    """A Markdown table as a Word table: the first row is the header, in bold on grey."""
+def _md_table(rows, mask=False, width=TEXT_WIDTH - 200, plain=False, style='ABTableText'):
+    """A Markdown table as a Word table: the first row is the header, in bold on grey (plain: in bold, without the
+    fill, so only the rules show)."""
     cols = max(len(r) for r in rows)
     rows = [r + [''] * (cols - len(r)) for r in rows]
     widths = [width // cols] * cols
@@ -390,8 +403,9 @@ def _md_table(rows, mask=False, width=TEXT_WIDTH - 200):
            '<w:left w:w="80" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/>'
            '</w:tblCellMar></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
     for n, r in enumerate(rows):
-        cells = [(_inline(c, mask, '<w:b/>' if n == 0 else ''), '', LABEL_FILL if n == 0 else '') for c in r]
-        out.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, cells, ['ABTableText'] * cols) + '</w:tr>')
+        fill = '' if plain or n else LABEL_FILL
+        cells = [(_inline(c, mask, '<w:b/>' if n == 0 else ''), '', fill) for c in r]
+        out.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, cells, [style] * cols) + '</w:tr>')
     return ''.join(out) + '</w:tbl>'
 
 
@@ -1011,9 +1025,6 @@ def _section(f, *titles):
 _STEP = re.compile(r'^\s*(?:(?:step|단계|步骤)\s*(\d+)\s*[.):：]?|(\d+)\s*[.):：])\s*(.*)$', re.I)
 
 
-_RESPONSE = re.compile(r'^\s*(?:HTTP/\d|<\?xml|<!doctype|<html|\{|\[)', re.I)
-
-
 MAX_SHAPE_LINES = 35    # about two thirds of a page
 ROUNDED = True          # boxes are rounded shapes; False draws them as ruled paragraphs
 BOX_FILL, BOX_LINE = 'F3F3F3', 'D0D0D0'
@@ -1028,14 +1039,20 @@ def _reset_shape_ids():
 
 def _box_lines(text):
     """Markdown as (kind, text) lines for a box. Lines inside a fence are 'code' (a **payload** is set in bold red);
-    the others are 'text' with their Markdown applied (headings are 'head'). A table becomes lines of its cells,
-    without the rules."""
-    out, fence, in_table = [], '', False
+    the others are 'text' with their Markdown applied (headings are 'head'). A table is one ('table', rows) entry,
+    drawn with its rules only."""
+    out, fence, table = [], '', []
+
+    def close_table():
+        if table:
+            out.append(('table', [row for row in table]))
+            table.clear()
+
     lines = (text or '').replace('\r\n', '\n').split('\n')
     for line in lines:
         trimmed = line.strip()
-        if not trimmed.startswith('|'):
-            in_table = False
+        if not trimmed.startswith('|') or fence:
+            close_table()
         if fence:
             if trimmed.startswith(fence):
                 fence = ''
@@ -1049,16 +1066,14 @@ def _box_lines(text):
             out.append(('blank', ''))
         elif trimmed.startswith('|'):
             if not _TABLE_RULE.match(trimmed):
-                bold = '**' if not in_table else ''  # the first row of a table is its header
-                out.append(('text', bold + '   '.join(_table_cells(trimmed)) + bold))
-            in_table = True
-            continue
+                table.append(_table_cells(trimmed))
         elif re.match(r'^([-*_])(\s*\1){2,}$', trimmed):
             continue
         elif trimmed[:2] in ('- ', '* ', '+ '):
             out.append(('text', '•  ' + trimmed[2:]))
         else:
             out.append(('text', trimmed.lstrip('>').strip() if trimmed.startswith('>') else line))
+    close_table()
     while out and out[0][0] == 'blank':
         out.pop(0)
     while out and out[-1][0] == 'blank':
@@ -1066,11 +1081,15 @@ def _box_lines(text):
     return out
 
 
-def _box_paragraphs(label, lines, style):
+def _box_paragraphs(label, lines, style, width=TEXT_WIDTH - 200 - 320):
     small = f'<w:b/><w:color w:val="{ACCENT}"/><w:sz w:val="16"/><w:szCs w:val="16"/>'
     out = [_para(style, _run(label, small))]
     for kind, text in lines:
-        if kind == 'head':
+        if kind == 'table':
+            # Rules only, in the box's own text style (a ruled ABCode paragraph would draw its borders in the cells).
+            out.append(_md_table(text, True, width, plain=True, style='ABBoxText'))
+            out.append(_para('ABBoxText'))
+        elif kind == 'head':
             out.append(_para(style, _inline(text, True, '<w:b/>')))
         elif kind == 'text':
             out.append(_para(style, _inline(text, True)))
@@ -1085,11 +1104,20 @@ def _wrapped_lines(text, width_pt):
     return max(1, -(-int(w) // int(width_pt)))
 
 
+def _table_lines(rows, width_pt):
+    """How many text lines a table takes in a box: each row as tall as its longest cell, with room for the cell
+    margins, and the empty paragraph that ends it."""
+    cols = max(len(r) for r in rows)
+    cell = width_pt / cols - 8
+    return 1 + sum(max(_wrapped_lines(c, cell) for c in r) + 0.4 for r in rows)
+
+
 def _box(label, lines):
     """A PoC or evidence box: a small bold label at the top left, then the lines. Rounded when ROUNDED."""
     width_pt = (TEXT_WIDTH - 200) / 20
     inner = width_pt - 16
-    count = 1 + sum(_wrapped_lines(t, inner) if k != 'blank' else 1 for k, t in lines)
+    count = 1 + sum(_table_lines(t, inner) if k == 'table' else _wrapped_lines(t, inner) if k != 'blank' else 1
+                    for k, t in lines)
     # A shape cannot break across pages, so a box too long for one stays a ruled paragraph box, which can.
     if not ROUNDED or count > MAX_SHAPE_LINES:
         return ''.join(_box_paragraphs(label, lines, 'ABCode'))
@@ -1112,19 +1140,6 @@ def _box(label, lines):
         'anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>'
         '</wp:inline></w:drawing></w:r>')
     return _para('ABTableText', drawing, extra_ppr='<w:spacing w:before="60" w:after="60"/>')
-
-
-def _block_label(info, code):
-    """PoC or 증거 for a fenced block in the steps: what its info string says (poc, evidence, 증거), else 증거 when
-    it reads like a response or output and PoC when it is a request, command or payload."""
-    kind = info.strip().lower()
-    if kind.startswith(('poc', 'payload', 'request')):
-        return 'PoC'
-    if kind.startswith(('evidence', '증거', 'response', 'output')):
-        return '증거'
-    if '**' in code or not _RESPONSE.match(code):
-        return 'PoC'
-    return '증거'
 
 
 def _steps(text):
@@ -1254,13 +1269,18 @@ FACTS_RULE = '7A7254'  # the same hue, darker, for the table's rules
 def _facts_table(f):
     """상세설명's first block: a 핵심 정보 heading and a table of public API, login required, attack preconditions
     and the reason for the impact, as ARTEX gave them. Dark rules; each label is centred dark grey bold on a pale warm grey."""
-    widths = [2000, TEXT_WIDTH - 200 - 2000]
+    got = f.get('facts') or {}
+    # ARTEX gave none of the four: the table only shows the defaults, so it is half the width, its two columns equal and
+    # its values centred.
+    bare = not any(got.get(k) for k in ('public_api', 'login', 'preconditions', 'impact'))
+    widths = [(TEXT_WIDTH - 200) // 4] * 2 if bare else [2000, TEXT_WIDTH - 200 - 2000]
     rule = lambda side: f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="{FACTS_RULE}"/>'
     items = [('공개 API 여부', (f.get('facts') or {}).get('public_api') or 'N/A'),  # not stated: does not apply
              ('로그인 필요 여부', (f.get('facts') or {}).get('login') or 'N/A'),
              ('공격 사전 조건', _fact(f, 'preconditions')), ('영향도', _fact(f, 'impact'))]
     label = lambda text: (_para('ABTableCentre', _run(text, '<w:b/><w:color w:val="404040"/>')), '', FACTS_FILL)
-    rows = [[label(k), (_para('ABTableText', _inline(v, True)), '')] for k, v in items]
+    value_style = 'ABTableCentre' if bare else 'ABTableText'
+    rows = [[label(k), (_para(value_style, _inline(v, True)), '')] for k, v in items]
     heading = _para('ABBody', _run('■', '<w:sz w:val="14"/><w:szCs w:val="14"/>'), _bold(' 핵심 정보'),
                     extra_ppr='<w:spacing w:before="80" w:after="60"/>')
     out = [f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/><w:tblBorders>'
@@ -1268,7 +1288,7 @@ def _facts_table(f):
            + '</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="50" w:type="dxa"/>'
            '<w:left w:w="100" w:type="dxa"/><w:bottom w:w="50" w:type="dxa"/><w:right w:w="100" w:type="dxa"/>'
            '</w:tblCellMar></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{w}"/>' for w in widths) + '</w:tblGrid>']
-    out += ['<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, r, ['ABTableCentre', 'ABTableText']) + '</w:tr>'
+    out += ['<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, r, ['ABTableCentre', value_style]) + '</w:tr>'
             for r in rows]
     return heading + ''.join(out) + '</w:tbl>' + _para('ABTableText')
 
@@ -1280,10 +1300,13 @@ def _part(f, key):
 
 
 def _evidence_area(f):
-    """The evidence and PoC sections of the report, each in a box of its own under the steps."""
+    """The evidence and PoC sections of the report, each in a box of its own under the steps. The evidence section
+    that only points at the steps has nothing to show, so it gets no box."""
     out = ''
     for key, label in (('evidence', '증거'), ('poc', 'PoC')):
         body = _part(f, key)
+        if key == 'evidence' and _is_pointer(body):
+            continue
         if body.strip():
             out += _box(label, _box_lines(body))
     return out
@@ -1354,8 +1377,6 @@ def provenance(s, data_sha256):
     r = s['run']
     text = (f'점검 실행 {r["key"]} · ARTEX task {r["task_id"]} · ARTEX {r["artex_version"]} · '
             f'점검 프로파일 {r["profile"]} · 데이터 해시 {data_sha256}')
-    if s.get('waiver'):
-        text += f' · 가져온 task의 안전장치 항목을 담당자가 확인 후 발행함 (사유: {s["waiver"]["reason"]})'
     return text
 
 
@@ -1407,12 +1428,12 @@ def _cells_row(widths, cells, styles, borders='', fill=''):
     return ''.join(out)
 
 
-def _grid_table(caption, heads, rows, widths, styles, heavy_bottom=False):
+def _grid_table(caption, heads, rows, widths, styles, heavy_bottom=False, head_style='ABTableHead', repeat_head=True):
     """A captioned table in the report's list style: a heavy rule and a grey, bold blue header row, thin rules
     between rows and columns. rows hold runs XML, one per column, laid out in the paragraph style of its column."""
     top = f'<w:top w:val="single" w:sz="12" w:space="0" w:color="{ACCENT}"/>'
     low = f'<w:bottom w:val="single" w:sz="6" w:space="0" w:color="{ACCENT}"/>'
-    head = _cells_row(widths, [_run(h) for h in heads], 'ABTableHead', f'<w:tcBorders>{top}{low}</w:tcBorders>',
+    head = _cells_row(widths, [_run(h) for h in heads], head_style, f'<w:tcBorders>{top}{low}</w:tcBorders>',
                       LABEL_FILL)
     body = ''.join('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + _cells_row(widths, row, styles) + '</w:tr>'
                    for row in rows)
@@ -1430,7 +1451,7 @@ def _grid_table(caption, heads, rows, widths, styles, heavy_bottom=False):
             '<w:top w:w="40" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/>'
             '<w:right w:w="100" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0420" w:firstRow="1" w:lastRow="0" '
             'w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>'
-            f'<w:tblGrid>{grid}</w:tblGrid><w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>{head}</w:tr>'
+            f'<w:tblGrid>{grid}</w:tblGrid><w:tr><w:trPr><w:cantSplit/>{"<w:tblHeader/>" if repeat_head else ""}</w:trPr>{head}</w:tr>'
             f'{body}</w:tbl>' + after)
 
 
@@ -1458,18 +1479,19 @@ def checklist_table(items):
         return any(i.get(key) for i in items)
     def need(key, floor, cap):
         return min(max(round(max(_em(i.get(key, '')) for i in items) * 200) + 240, floor), cap)
-    cols = [('순서', None, 720, 'ABTableCentre')]
+    # Column shares (1.27 : 1.75 : 3.73 : 8.75 : 1.5, the 17 cm text width in the layout it was drawn for), not fixed
+    # sizes, so they follow the page; a column the file does not have leaves its share to the others.
+    cols = [('순서', None, 1.27, 'ABSmallCentre')]
     if has('category'):
-        cols.append(('구분', 'category', need('category', 800, 1600), 'ABTableCentre'))
+        cols.append(('구분', 'category', 1.75, 'ABSmallCentre'))
     if has('code'):
-        cols.append(('구분코드', 'code', need('code', 1000, 1900), 'ABTableCentre'))
-    # A column the file does not have leaves its room to the name.
-    room = 3000 + (0 if has('code') else 1000) + (0 if has('importance') else 600)
-    cols += [('항목명', 'name', need('name', 1600, room), 'ABTableText'), ('설명', 'description', 0, 'ABTableText')]
+        cols.append(('구분코드', 'code', 1.75, 'ABSmallCentre'))
+    cols += [('항목명', 'name', 3.73, 'ABSmallText'), ('설명', 'description', 8.75, 'ABSmallerText')]
     if has('importance'):
-        cols.append(('중요도', 'importance', 900, 'ABTableCentre'))
-    widths = [c[2] for c in cols]
-    widths[[c[0] for c in cols].index('설명')] = TEXT_WIDTH - sum(widths)
+        cols.append(('중요도', 'importance', 1.5, 'ABSmallCentre'))
+    total = sum(c[2] for c in cols)
+    widths = [round(TEXT_WIDTH * c[2] / total) for c in cols]
+    widths[-1] += TEXT_WIDTH - sum(widths)
     body = []
     for n, item in enumerate(items, start=1):
         row = []
@@ -1482,7 +1504,8 @@ def checklist_table(items):
             else:
                 row.append(_run(item.get(key, '')))
         body.append(row)
-    return _grid_table('[표 2] 웹 취약점 점검 항목', [c[0] for c in cols], body, widths, [c[3] for c in cols])
+    return _grid_table('[표 2] 웹 취약점 점검 항목', [c[0] for c in cols], body, widths, [c[3] for c in cols],
+                       head_style='ABSmallHead', repeat_head=False)
 
 
 def checklist_section(s):

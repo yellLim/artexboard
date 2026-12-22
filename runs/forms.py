@@ -11,7 +11,9 @@ from reports.inputs import (
 from reports.models import Checklist
 from reports.snapshot import ReportError
 
-from engagements.models import Engagement
+from django.core.validators import RegexValidator
+
+from engagements.models import ENGAGEMENT
 
 from .models import CheckProfile
 
@@ -40,16 +42,18 @@ class ImportTaskForm(forms.Form):
                                      widget=forms.PasswordInput(render_value=False, attrs={'autocomplete': 'off'}),
                                      help_text='Used once to read the task and never saved: not in the database, the '
                                                'audit log or a report. Needed only with an address.')
-    task_id = forms.CharField(max_length=20, label='ARTEX task id', help_text='The number of a task in ARTEX.')
-    engagement = forms.ModelChoiceField(Engagement.objects.all(), to_field_name='slug',
-                                        help_text='The customer work the task belongs to.')
+    task_id = forms.CharField(max_length=20, label='ARTEX task id', help_text='The number of a task in ARTEX. Import only a task whose work is complete: '
+                                                                       '작업 완료 상태인 task만 불러오십시오.')
+    engagement = forms.CharField(max_length=64, validators=[RegexValidator(ENGAGEMENT)],
+                                 help_text='The customer work the task belongs to. Type its id (letters, digits, '
+                                           "'.', '_', '-'). One that does not exist yet is created, with the target "
+                                           'as its scope.')
     base_url = forms.CharField(max_length=2048, label='Target address',
-                               help_text='The site that was assessed, such as https://shop.example.com. It must be '
-                                         'inside the engagement scope.')
-    profile = forms.ModelChoiceField(CheckProfile.objects.all(), help_text='Only a label for the run: ARTEX is not '
-                                                                          'told and the task keeps its own settings.')
-
-
+                               help_text='The site that was assessed, such as https://shop.example.com. For an '
+                                         'engagement that already exists it must be inside its scope.')
+    profile = forms.CharField(max_length=63, label='Profile name',
+                              help_text='Only a label for the run, such as web-api. ARTEX is not told and the task '
+                                        'keeps its own settings. One that does not exist yet is created.')
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['artex_url'].warning = (
@@ -164,9 +168,6 @@ class PublishForm(forms.Form):
     opinion = forms.CharField(required=False, label='Inspector opinion', max_length=MAX_OPINION,
                               widget=forms.Textarea(attrs={'rows': 8}))
 
-    accept_unverified = forms.BooleanField(required=False, label='안전장치 확인 항목을 직접 확인했고, 그대로 발행합니다')
-    accept_reason = forms.CharField(required=False, max_length=300, label='확인 사유',
-                                    help_text='누가 어떤 근거로 확인했는지 적어 주세요. 보고서와 감사 로그에 남습니다.')
     template = forms.ChoiceField(required=False, help_text='Add or edit templates under Reports, Templates.')
     summary = forms.CharField(required=False, max_length=8000, widget=forms.Textarea(attrs={'rows': 6}),
                               label='Executive summary', help_text='Shown at the top of the report, as plain text.')
@@ -178,7 +179,7 @@ class PublishForm(forms.Form):
         # For each finding the report will list: the checklist item it belongs to (a position in the chosen
         # checklist; the page fills the choices in from the checklist picked above) and whether personal data of someone else leaked.
         self.findings = list(findings)
-        self.grouped = {'accept_unverified', 'accept_reason'}
+        self.grouped = set()
         for n, f in enumerate(self.findings):
             selected = self.data.get(f'item_{n}', '') if self.is_bound else ''
             self.fields[f'item_{n}'] = forms.CharField(required=False, label=f['name'], widget=forms.Select(
@@ -192,12 +193,6 @@ class PublishForm(forms.Form):
 
     def clean(self):
         d = super().clean()
-        d['waive'] = ''
-        if d.get('accept_unverified'):
-            if not (d.get('accept_reason') or '').strip():
-                self.add_error('accept_reason', 'Say who confirmed this and on what grounds.')
-            else:
-                d['waive'] = d['accept_reason'].strip()
         if not d.get('docx'):
             d['inputs'] = ReportInputs()
             return d

@@ -67,7 +67,7 @@ class AdminTests(FakeArtexTestCase):
         run.save(update_fields=['request'])
         page = self.client.get(reverse('runs:publish', args=[run.pk]))
         self.assertContains(page, 'id="gate-notice"')
-        self.assertContains(page, 'not started by the board')
+        self.assertContains(page, 'must end and be fully ingested')
         self.assertContains(page, 'id="gate-failures"')  # the page's script checks them before submitting
         self.assertContains(page, 'id="publish-problems"')
 
@@ -75,37 +75,70 @@ class AdminTests(FakeArtexTestCase):
         started = self.start()
         task_id = started.task_id
         started.delete()
+        self.fake.set_task(status='done')
         page = self.client.get(reverse('runs:import'))
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, 'class="tip"')  # the warning about plain http beside the address
         r = self.client.post(reverse('runs:import'), {
             'task_id': task_id, 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
-            'profile': self.profile.pk})
+            'profile': 'web-api'})
         run = self.only_run()
         self.assertRedirects(r, reverse('runs:detail', args=[run.pk]), fetch_redirect_response=False)
         self.assertEqual((run.task_id, run.engagement), (task_id, 'acme-2026'))
         self.assertIn('run.import', self.audit_text())
         again = self.client.post(reverse('runs:import'), {
             'task_id': task_id, 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
-            'profile': self.profile.pk})
+            'profile': 'web-api'})
         self.assertEqual(again.status_code, 200)  # already a run: refused, not a second one
         self.assertEqual(Run.objects.count(), 1)
         out = self.client.post(reverse('runs:import'), {
             'task_id': '999', 'engagement': 'acme-2026', 'base_url': 'https://elsewhere.test',
-            'profile': self.profile.pk})
+            'profile': 'web-api'})
         self.assertEqual(out.status_code, 200)  # outside the engagement scope
         self.assertEqual(Run.objects.count(), 1)
+
+    def test_import_names_a_new_engagement_and_profile_and_refuses_a_running_task(self):
+        from engagements.models import Engagement
+        from runs.models import CheckProfile
+        started = self.start()
+        task_id = started.task_id
+        started.delete()
+        post = {'task_id': task_id, 'engagement': 'brand-new', 'base_url': 'https://shop.example.test',
+                'profile': 'My Web API'}
+        self.fake.set_task(status='running')
+        self.assertEqual(self.client.post(reverse('runs:import'), post).status_code, 200)  # not ended: refused
+        self.assertFalse(Engagement.objects.filter(slug='brand-new').exists())
+        self.assertFalse(Run.objects.exists())
+        self.fake.set_task(status='done')
+        r = self.client.post(reverse('runs:import'), post)
+        run = self.only_run()
+        self.assertRedirects(r, reverse('runs:detail', args=[run.pk]), fetch_redirect_response=False)
+        e = Engagement.objects.get(slug='brand-new')
+        self.assertEqual(e.scope[0]['value'], 'shop.example.test')
+        self.assertEqual(run.profile.slug, 'my-web-api')
+        self.assertTrue(CheckProfile.objects.filter(slug='my-web-api').exists())
+        log = self.audit_text()
+        self.assertIn('run.import', log)
+        self.assertIn('"new_engagement":"True"', log)
+
+    def test_a_korean_profile_name_is_kept_under_a_stable_code(self):
+        from runs.services.importer import _profile_slug
+        self.assertEqual(_profile_slug('웹 점검'), _profile_slug(' 웹 점검 '))
+        self.assertTrue(_profile_slug('웹 점검').startswith('import-'))
+        self.assertNotEqual(_profile_slug('웹 점검'), _profile_slug('앱 점검'))
+        self.assertEqual(_profile_slug('My Web API'), 'my-web-api')
 
     def test_import_from_another_artex_stays_read_only(self):
         started = self.start()
         task_id = started.task_id
         started.delete()
+        self.fake.set_task(status='done')
         other = self.fake.url  # the fake stands in for the other ARTEX
         # Pretend the board is connected elsewhere: the import is from `other`, typed into the form.
         self.configure(None, ARTEX_URL='http://127.0.0.1:1')
         r = self.client.post(reverse('runs:import'), {
             'artex_url': other, 'artex_password': self.fake.password, 'task_id': task_id,
-            'engagement': 'acme-2026', 'base_url': 'https://app.example.test', 'profile': self.profile.pk})
+            'engagement': 'acme-2026', 'base_url': 'https://app.example.test', 'profile': 'web-api'})
         run = self.only_run()
         self.assertRedirects(r, reverse('runs:detail', args=[run.pk]), fetch_redirect_response=False)
         self.assertEqual(run.request['imported_from'], other.rstrip('/'))
@@ -117,7 +150,7 @@ class AdminTests(FakeArtexTestCase):
             sync(run.key)  # the connected ARTEX is not where this task lives
         self.assertEqual(self.client.post(reverse('runs:import'), {
             'artex_url': other, 'task_id': '1', 'engagement': 'acme-2026', 'base_url': 'https://app.example.test',
-            'profile': self.profile.pk}).status_code, 200)  # an address needs its password
+            'profile': 'web-api'}).status_code, 200)  # an address needs its password
 
     def test_publish_page_shows_the_finding_choices(self):
         run = self.start()

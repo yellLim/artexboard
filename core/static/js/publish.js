@@ -115,7 +115,6 @@
   var box = document.getElementById('publish-problems');
   var gate = JSON.parse((document.getElementById('gate-failures') || { textContent: '{}' }).textContent);
   var blocking = gate.blocking || [];
-  var acceptable = gate.acceptable || [];
   var inputNames = { site_name: 'Site name', client_name: 'Client name', client_logo: 'Client logo',
                      performer_logo: 'Performer logo', checklist: 'Checklist', opinion: 'Inspector opinion' };
 
@@ -123,15 +122,6 @@
     var draft = document.getElementById('id_draft');
     if (draft && draft.checked) return [];
     var out = blocking.map(function (g) { return '품질 게이트: ' + g; });
-    var accept = document.getElementById('id_accept_unverified');
-    var reason = document.getElementById('id_accept_reason');
-    if (acceptable.length) {
-      if (!accept || !accept.checked) {
-        acceptable.forEach(function (g) { out.push('확인이 필요한 항목: ' + g); });
-      } else if (!reason || !reason.value.trim()) {
-        out.push('확인 사유를 적어 주세요.');
-      }
-    }
     if (toggle.checked) {
       docxFields.forEach(function (name) {
         var input = document.getElementById('id_' + name);

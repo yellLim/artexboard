@@ -294,17 +294,25 @@ def import_task(request):
     form = ImportTaskForm(request.POST or None)
     if request.method == 'POST' and form.is_valid():
         d = form.cleaned_data
+        from runs.services.importer import engagement_exists
+        if not engagement_exists(d['engagement']):
+            need(request, 'engagements.add_engagement')  # naming a new engagement creates it
         try:
             run = services.import_task(actor(request), d['task_id'], profile=d['profile'],
-                                       engagement=d['engagement'].slug, base_url=d['base_url'], client=d['client'])
+                                       engagement=d['engagement'], base_url=d['base_url'], client=d['client'])
         except FAILURES as exc:
             fail(request, exc)
         else:
             try:
-                _, _, errors = services.sync_runs([run.key], client=d['client'])[0]
+                r, _, errors = services.sync_runs([run.key], client=d['client'])[0]
+                warning = services.guard_warning(r)  # the task ran that way: noted, not a failed read
+                errors = [e for e in errors if e != warning]
                 if errors:
                     raise services.ServiceError('; '.join(errors))
                 messages.success(request, f'Imported ARTEX task {run.task_id} as run {run.key}.')
+                if warning:
+                    messages.warning(request, f'{warning}. A final report is still possible; the HTML and Markdown '
+                                              'reports will say so (the Word report does not).')
             except FAILURES as exc:
                 messages.warning(request, f'Imported ARTEX task {run.task_id} as run {run.key}, but reading it '
                                           f'stopped: {line(str(exc), 400)}')
@@ -312,10 +320,11 @@ def import_task(request):
     return form_page(request, form, 'Import an ARTEX task', submit='Import task', back=reverse('runs:list'),
                      subject='Runs',
                      intro='Use this for a task that was started in ARTEX, not by the board, on the connected ARTEX '
-                           'or on another one (give its address and password). The board only reads it (nothing is '
-                           'written to ARTEX), then lists its findings so you can publish a report. The board did '
-                           'not start it, so its guardrails (turbo off, target gate on) are not guaranteed: a run '
-                           'page warning says when they were off. A task from another ARTEX stays read-only: it '
+                           'or on another one (give its address and password). Import only a task whose work is '
+                           'complete (작업 완료 상태인 task만 불러오십시오): its coverage counts as complete. The board '
+                           'only reads it (nothing is written to ARTEX), then lists its findings so you can publish a '
+                           'report. A run page warning says when the task ran with turbo on or the target gate off, and '
+                           'such a task cannot have a final report. A task from another ARTEX stays read-only: it '
                            'cannot be synced again, controlled or retested from here.')
 
 
@@ -367,13 +376,12 @@ def _report_findings(run):
 
 
 def _gate_failures(run):
-    """(blocking, acceptable): why the run cannot yet have a final report, and which of that a person may accept
-    for a run the board did not start, so the Publish page can say so before anything is filled in."""
-    from reports.snapshot import ReportError, gate_split
+    """Why the run cannot yet have a final report, so the Publish page can say so before anything is filled in."""
+    from reports.snapshot import ReportError, gate_for
     try:
-        return gate_split(run)
+        return gate_for(run)
     except ReportError:
-        return [], []
+        return []
 
 
 def _publish_context(form, run=None):
@@ -381,7 +389,7 @@ def _publish_context(form, run=None):
     page's script offers as the choices of each finding."""
     from reports.models import Checklist
     return {'finding_rows': form.finding_rows(), 'docx_fields': form.DOCX_FIELDS,
-            'gate': dict(zip(('blocking', 'acceptable'), _gate_failures(run) if run else ([], []))),
+            'gate': {'blocking': _gate_failures(run) if run else []},
             'checklists': {str(c.pk): [{k: str(i.get(k) or '') for k in ('category', 'code', 'name', 'description',
                                                                           'importance')} for i in c.items]
                            for c in Checklist.objects.all()}}
@@ -401,8 +409,7 @@ def publish(request, pk):
             baseline = Run.objects.get(key=d['baseline']) if d['baseline'] else None
             from reports.render import chosen
             rep, _ = publish_report(run, actor(request), draft=d['draft'], baseline=baseline, inputs=d['inputs'],
-                                    template=chosen(d['template']), summary=d['summary'], docx=d['docx'],
-                                    waive=d['waive'])
+                                    template=chosen(d['template']), summary=d['summary'], docx=d['docx'])
             messages.success(request, f'Published {rep.kind} report {rep.report_id}.')
             return redirect('reports:detail', rep.pk)
         except Run.DoesNotExist:

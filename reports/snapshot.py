@@ -87,7 +87,7 @@ class Snapshot(dict):
         return self.data_sha256
 
 
-def build(run, baseline=None, summary='', waive=''):
+def build(run, baseline=None, summary=''):
     """Assemble the snapshot for a run, compared with an earlier run of the same engagement if given. summary is
     the executive summary its publisher wrote."""
     if baseline is not None and baseline.engagement != run.engagement:
@@ -119,13 +119,7 @@ def build(run, baseline=None, summary='', waive=''):
     s['categories'] = _group(views, classification['categories'])
     if baseline is not None:
         s['changes'] = _compare(baseline.key, views, _load(baseline))
-    checks = gate_checks(run, findings, views)
-    if waive.strip():  # a person accepted the checks that can be accepted; the report says so
-        accepted = [why for ok, why in checks if ok]
-        if accepted:
-            s['waiver'] = {'reason': clean(waive).strip()[:300], 'accepted': accepted}
-        checks = [(ok, why) for ok, why in checks if not ok]
-    gate_failures = [why for _, why in checks]
+    gate_failures = gate_checks(run, findings, views)
     if gate_failures:
         s['gate_failures'] = gate_failures
     s['draft'] = False
@@ -206,6 +200,8 @@ def _run_info(r):
     }
     if r.finished_at:
         info['finished'] = _fmt(r.finished_at)
+    if is_imported(r) and _synced(r.live) and not (r.live or {}).get('guards_ok', True):
+        info['guardrail_note'] = f'This task ran in ARTEX with its guardrails off: {guard_text(r.live)}.'
     models = [str(u.get('model') or '') for u in (r.live or {}).get('llm_usage') or [] if isinstance(u, dict)]
     if models:
         info['models'] = models
@@ -352,68 +348,67 @@ def _synced(live):
     return bool(at) and not str(at).startswith('0001-01-01')
 
 
-def gate_checks(run, findings, views):
-    """Every check the quality gate makes, as (waivable, why it fails). A run the board did not start (an imported
-    one) cannot be shown to have run with its guardrails, and may not be syncable, so a person may accept those
-    checks, and only those: the guardrail and coverage ones, and a finished task that was not ingested or whose last
-    sync failed. What is wrong with the data itself can only be fixed, never accepted."""
+def is_imported(run):
+    """A run recorded from an ARTEX task the board did not start. One imported before that was recorded has neither
+    of the guardrail settings the board always sets on a task it creates."""
     req = run.request or {}
-    # Imported runs say so; a run imported before that was recorded has neither of the guardrail settings the board
-    # always sets on a task it creates.
-    imported = bool(req.get('imported')) or ('turbo' not in req and 'target_gate' not in req)
+    return bool(req.get('imported')) or ('turbo' not in req and 'target_gate' not in req)
+
+
+def gate_checks(run, findings, views):
+    """Every check the quality gate makes, as the reasons a final report cannot be made. An imported run is a task
+    that had ended when it was imported, so its coverage counts as complete and the board's own guardrail settings
+    (which it never set) are not asked for. A guardrail ARTEX reports broken on one cannot be undone after the fact,
+    so it does not block the report; the HTML and Markdown reports say so instead (_run_info)."""
+    req = run.request or {}
+    imported = is_imported(run)
     out = []
     if run.state not in (Run.State.INGESTED, Run.State.REPORTED):
-        # An imported run whose task has ended can be accepted as it was read, without a sync that may be impossible
-        # (no connection to that ARTEX); one still running cannot, for its data is not final.
-        out.append((imported and run.state == Run.State.FINISHED,
-                    f'run is {run.state}; the task must end and be fully ingested'))
+        out.append(f'run is {run.state}; the task must end and be fully ingested')
     if run.last_error:
-        out.append((imported, 'the last sync did not complete; sync the run again'))
-    if req.get('turbo') or not req.get('target_gate'):
-        out.append((imported, 'run was imported from ARTEX, not started by the board, so turbo=false and '
-                              'target_gate=true were never set by it' if imported else
-                              'run was created without turbo=false and target_gate=true'))
-    if _synced(run.live) and not run.live.get('guards_ok'):
-        out.append((imported, f'at the last sync ARTEX reported a broken guardrail: {guard_text(run.live)}'))
+        out.append('the last sync did not complete; sync the run again')
+    if not imported and (req.get('turbo') or not req.get('target_gate')):
+        out.append('run was created without turbo=false and target_gate=true')
+    if not imported and _synced(run.live) and not run.live.get('guards_ok'):
+        out.append(f'at the last sync ARTEX reported a broken guardrail: {guard_text(run.live)}')
     cov = (run.live or {}).get('coverage') or {}
-    if cov.get('enabled') and not cov.get('complete'):
+    if not imported and cov.get('enabled') and not cov.get('complete'):
         state = re.sub(r'[^a-z0-9_ -]', '', str(cov.get('state') or '').lower())[:40] or 'unknown'
         gaps = cov.get('gaps') if type(cov.get('gaps')) is int else '?'
-        out.append((imported, f'coverage is not complete ({state}, {gaps} gap(s)); test the open cells or waive them '
-                              'with a reason'))
+        out.append(f'coverage is not complete ({state}, {gaps} gap(s)); test the open cells or waive them '
+                   'with a reason')
     current = {f.finding_id: f for f in findings}
     for v in views:
         f = current[v['id']]
         d, ev = f.data or {}, f.latest
         if d.get('report_stale'):
-            out.append((False, f'finding {v["id"]}: ARTEX marks its report stale; wait for regeneration and sync'))
+            out.append(f'finding {v["id"]}: ARTEX marks its report stale; wait for regeneration and sync')
         elif ev is None:
-            out.append((False, f'finding {v["id"]}: no evidence package'))
+            out.append(f'finding {v["id"]}: no evidence package')
         elif ev.evidence_version != _int(d.get('evidence_version')):
-            out.append((False, f'finding {v["id"]}: evidence package is older than evidence version '
-                       f'{_int(d.get("evidence_version"))}'))
+            out.append(f'finding {v["id"]}: evidence package is older than evidence version '
+                       f'{_int(d.get("evidence_version"))}')
         elif ev.verify == 'fail':
-            out.append((False, f'finding {v["id"]}: evidence package failed offline verification'))
+            out.append(f'finding {v["id"]}: evidence package failed offline verification')
         elif ev.verify == 'not-run' and settings.EVIDENCE_VERIFIER:
-            out.append((False, f'finding {v["id"]}: evidence package has not been verified offline yet; sync again'))
+            out.append(f'finding {v["id"]}: evidence package has not been verified offline yet; sync again')
         if missing := missing_parts(v):
-            out.append((False, f'finding {v["id"]}: ' + (missing if isinstance(missing, str) else
-                       'its report has no ' + ', '.join(missing) + ' section; ARTEX\'s reporter agent writes them')))
+            out.append(f'finding {v["id"]}: ' + (missing if isinstance(missing, str) else
+                       'its report has no ' + ', '.join(missing) + ' section; ARTEX\'s reporter agent writes them'))
     return out
 
 
 def gate(run, findings, views):
     """Why the report cannot be final; empty when it can."""
-    return [why for _, why in gate_checks(run, findings, views)]
+    return gate_checks(run, findings, views)
 
 
-def gate_split(run):
-    """(what blocks a final report whatever a person says, what a person may accept) for the Publish page."""
+def gate_for(run):
+    """Why this run cannot yet have a final report, for the Publish page."""
     findings = _load(run)
     classification = active()
     views = [_view(f, classification)[0] for f in findings if not exclusion(f)]
-    checks = gate_checks(run, findings, views)
-    return [why for ok, why in checks if not ok], [why for ok, why in checks if ok]
+    return gate_checks(run, findings, views)
 
 
 def required_parts():
@@ -559,6 +554,111 @@ def _lines(md):
     return out
 
 
+# The one line the reporter prompt has the reporter write under 증거 when every piece of evidence is already under its
+# step in the reproduction steps; the Word and HTML reports leave that section out.
+EVIDENCE_POINTER = '증거는 재현 절차의 각 Step 아래에 첨부함'
+_RESPONSE = re.compile(r'^\s*(?:HTTP/\d|<\?xml|<!doctype|<html|\{|\[)', re.I)
+_PAYLOAD = re.compile(r'\*\*(.+?)\*\*')
+
+
+def is_pointer(body):
+    return re.sub(r'\s+', ' ', body or '').strip().rstrip('.。 ') == EVIDENCE_POINTER
+
+
+def block_label(info, code):
+    """PoC or 증거 for a fenced block: what its info string says (poc, evidence, 증거), else 증거 when it reads like a
+    response or output and PoC when it is a request, command or payload."""
+    kind = info.strip().lower()
+    if kind.startswith(('poc', 'payload', 'request')):
+        return 'PoC'
+    if kind.startswith(('evidence', '증거', 'response', 'output')):
+        return '증거'
+    if '**' in code or not _RESPONSE.match(code):
+        return 'PoC'
+    return '증거'
+
+
+def _segments(code):
+    """A code block's lines as [{'t': text, 'p': is a **payload**}] pieces, so a template can colour the payload."""
+    out, last = [], 0
+    for m in _PAYLOAD.finditer(code):
+        if m.start() > last:
+            out.append({'t': code[last:m.start()], 'p': False})
+        out.append({'t': m.group(1), 'p': True})
+        last = m.end()
+    if last < len(code):
+        out.append({'t': code[last:], 'p': False})
+    return out
+
+
+_TABLE_RULE = re.compile(r'^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$')
+
+
+def _cells(line):
+    return [c.strip() for c in line.strip().strip('|').split('|')]
+
+
+def _prose(text):
+    """Prose lines as 'text' pieces and 'table' pieces: a line starting with | followed by a rule line (|---|---|) and
+    the | lines after it is a table whose first row is the header."""
+    out, para, lines, n = [], [], text.split('\n'), 0
+
+    def flush():
+        if '\n'.join(para).strip():
+            out.append({'kind': 'text', 'text': '\n'.join(para).strip('\n')})
+        para.clear()
+
+    while n < len(lines):
+        line = lines[n]
+        n += 1
+        if line.strip().startswith('|') and n < len(lines) and _TABLE_RULE.match(lines[n].strip()):
+            flush()
+            rows = [_cells(line)]
+            n += 1
+            while n < len(lines) and lines[n].strip().startswith('|'):
+                rows.append(_cells(lines[n]))
+                n += 1
+            cols = max(len(r) for r in rows)
+            rows = [r + [''] * (cols - len(r)) for r in rows]
+            out.append({'kind': 'table', 'head': rows[0], 'rows': rows[1:]})
+        else:
+            para.append(line)
+    flush()
+    return out
+
+
+def blocks(body):
+    """A section's text as pieces for the HTML report: {'kind': 'text', 'text'} for prose, {'kind': 'table', 'head',
+    'rows'} for a Markdown table and {'kind': 'code', 'label': PoC or 증거, 'segments'} for a fenced block, so a
+    template draws the table and the block instead of their Markdown."""
+    out, text, code, fence, info = [], [], [], '', ''
+
+    def flush():
+        out.extend(_prose('\n'.join(text)))
+        text.clear()
+
+    for line in (body or '').split('\n'):
+        trimmed = line.strip()
+        if fence:
+            if trimmed.startswith(fence):
+                fence = ''
+                joined = '\n'.join(code)
+                out.append({'kind': 'code', 'label': block_label(info, joined), 'segments': _segments(joined)})
+                code.clear()
+            else:
+                code.append(line)
+        elif trimmed.startswith(('```', '~~~')):
+            flush()
+            fence, info = trimmed[:3], trimmed[3:]
+        else:
+            text.append(line)
+    if code:  # a fence the text never closes still ends the block
+        joined = '\n'.join(code)
+        out.append({'kind': 'code', 'label': block_label(info, joined), 'segments': _segments(joined)})
+    flush()
+    return out
+
+
 def sections(md):
     """Split ARTEX's report Markdown at its headings. Headings inside fenced code are not split on."""
     out, body = [], []
@@ -567,7 +667,9 @@ def sections(md):
     def flush():
         text = '\n'.join(body).strip()
         if text or cur['title'] != 'Details':
-            out.append({'title': cur['title'], 'body': truncate(text, MAX_SECTION_CHARS)})
+            body_text = truncate(text, MAX_SECTION_CHARS)
+            out.append({'title': cur['title'], 'body': body_text, 'blocks': blocks(body_text),
+                        'hidden': _PART_OF.get(' '.join(words(cur['title']))) == 'evidence' and is_pointer(body_text)})
         body.clear()
 
     for line, heading in _lines(md):

@@ -16,7 +16,7 @@ class Command(BaseCommand):
         parser.add_argument('task_id')
         parser.add_argument('--engagement', required=True)
         parser.add_argument('--base-url', required=True)
-        parser.add_argument('--profile', required=True, help='slug of a check profile (only a label)')
+        parser.add_argument('--profile', required=True, help='a name for the run\'s check profile (only a label); one that does not exist yet is created')
         parser.add_argument('--actor')
 
     def handle(self, *args, **o):

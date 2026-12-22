@@ -49,6 +49,7 @@ class TaskExtraTests(FakeArtexTestCase):
         self.fake.overrides['GET /api/tasks/42/coverage'] = lambda r: (200, COVERAGE)
         sync(self.run.key, client=self.fake.client())
         self.run.refresh_from_db()
+        self.run.request = {**(self.run.request or {}), 'turbo': False, 'target_gate': True}  # started by the board
         self.assertEqual(self.run.live['coverage']['gaps'], 1)
         from reports.snapshot import gate
         self.assertTrue(any('coverage is not complete' in g for g in gate(self.run, [], [])))

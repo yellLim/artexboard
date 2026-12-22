@@ -5,25 +5,13 @@
 
 {% block before_fields %}
 <div id="publish-problems" class="form-errors" role="alert" hidden></div>
-{% if gate.blocking or gate.acceptable %}
+{% if gate.blocking %}
 <div class="form-errors" id="gate-notice">
   <strong>이 run은 아직 최종(final) 보고서를 발행할 수 없습니다.</strong>
-  {% if gate.blocking %}<p class="small">먼저 해결해야 하는 문제 (확인만으로는 넘어갈 수 없음):</p>
-  <ul>{% for g in gate.blocking %}<li>{{ g }}</li>{% endfor %}</ul>{% endif %}
-  {% if gate.acceptable %}<p class="small">가져온 task라서 보드가 보장하거나 다시 확인할 수 없는 항목 (담당자가 확인하면 발행할 수 있음. Sync 없이 지금 저장된 내용 그대로 발행):</p>
-  <ul>{% for g in gate.acceptable %}<li>{{ g }}</li>{% endfor %}</ul>{% endif %}
+  <p class="small">먼저 해결해야 하는 문제:</p>
+  <ul>{% for g in gate.blocking %}<li>{{ g }}</li>{% endfor %}</ul>
   <span class="muted small">해결하기 전에는 <strong>Draft</strong>(초안)로 발행할 수 있습니다. 초안은 이 검사를 건너뛰고 부족한 부분을 표시합니다.</span>
 </div>
-{% if gate.acceptable %}
-<div class="stack">
-  {{ form.accept_unverified.errors }}
-  <div class="checkbox-row">{{ form.accept_unverified }}<label for="id_accept_unverified">{{ form.accept_unverified.label }}</label></div>
-  {{ form.accept_reason.errors }}
-  <label for="id_accept_reason">{{ form.accept_reason.label }}</label>
-  {{ form.accept_reason }}
-  <span class="muted small">{{ form.accept_reason.help_text }} 체크하면 위 &ldquo;담당자가 확인하면 발행할 수 있음&rdquo; 항목만 넘어가고, 이 사실은 보고서(HTML, Markdown, Word)와 감사 로그에 기록됩니다.</span>
-</div>
-{% endif %}
 {% endif %}
 {% endblock %}
 

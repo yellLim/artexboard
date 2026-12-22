@@ -103,6 +103,13 @@ dd { margin: 0; min-width: 0; }
 .note { border-left: 3px solid var(--ink); padding: .1rem 0 .1rem 1rem; margin: 1.25rem 0 0; }
 .lead { font-size: 1.08rem; margin: 1.4rem 0 0; white-space: pre-wrap; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-width: 70ch; }
+table.md { border-collapse: collapse; margin: .5rem 0 .9rem; font-size: .92rem; }
+table.md th, table.md td { border: 1px solid var(--rule); padding: .35rem .7rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+table.md th { background: var(--wash); font-weight: 600; }
+figure.blk { margin: .5rem 0 .9rem; max-width: 70ch; border: 1px solid var(--rule); border-radius: 8px; background: var(--wash); overflow: hidden; }
+figure.blk figcaption { font: 600 .72rem/1 var(--sans); color: var(--muted); padding: .55rem 1rem 0; }
+figure.blk pre { border-left: 0; background: none; padding-top: .35rem; }
+b.payload { color: var(--critical); }
 pre { font: .84rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: .8rem 1rem; background: var(--wash); border-left: 3px solid var(--rule); }
 .evidence li { overflow-wrap: anywhere; }
 
@@ -141,7 +148,6 @@ footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 <body>
 <main>
 {% if draft %}<div class="draft"><strong>DRAFT: not for release.</strong> The quality gate did not pass:<ul>{% for g in gate_failures %}<li>{{ g }}</li>{% endfor %}</ul></div>{% endif %}
-{% if waiver %}<div class="draft"><strong>Accepted by the publisher.</strong> This run was not started by the board, so these checks could not be met, and a person accepted them. Reason: {{ waiver.reason }}<ul>{% for g in waiver.accepted %}<li>{{ g }}</li>{% endfor %}</ul></div>{% endif %}
 
 <section class="cover">
 <div class="masthead"><span>Security assessment report</span><span>{% if run.finished %}{{ run.finished }}{% else %}{{ run.started }}{% endif %}</span></div>
@@ -150,6 +156,7 @@ footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 {% if findings %}<div class="ribbon" aria-hidden="true">{% for f in findings %}<span class="sev-{{ f.severity|slugify }}"></span>{% endfor %}</div>{% else %}<div class="ribbon empty" aria-hidden="true"></div>{% endif %}
 <p class="tally"><span class="sev-critical"><b>{{ counts.critical }}</b> critical</span><span class="sev-high"><b>{{ counts.high }}</b> high</span><span class="sev-medium"><b>{{ counts.medium }}</b> medium</span><span class="sev-low"><b>{{ counts.low }}</b> low</span></p>
 <p class="verdict">{% if findings %}{{ findings|length }} finding{{ findings|length|pluralize }} reported, the most severe rated {{ findings.0.severity }}.{% else %}No findings are included in this report.{% endif %}</p>
+{% if run.guardrail_note %}<p class="draft"><strong>Note.</strong> {{ run.guardrail_note }}</p>{% endif %}
 <dl class="facts">
 <dt>Target</dt><dd><code>{{ run.base_url }}</code></dd>
 {% if engagement.window %}<dt>Testing window</dt><dd>{{ engagement.window }}</dd>{% endif %}
@@ -253,8 +260,8 @@ footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule);
 </dl>
 {% if f.triage_note %}<p class="note"><span class="muted sans">Reviewer note:</span> {{ f.triage_note }}</p>{% endif %}
 <p class="lead">{{ f.summary }}</p>
-{% for s in f.sections %}<h4>{{ s.title }}</h4>
-{% with t=s.title|lower %}{% if 'poc' in t or 'proof' in t or 'reproduc' in t or 'evidence' in t or 'request' in t or '증거' in t or '재현' in t or '证据' in t or '复现' in t or t|slice:':2' == 'e-' %}<pre>{{ s.body }}</pre>{% else %}<p class="text">{{ s.body }}</p>{% endif %}{% endwith %}
+{% for s in f.sections %}{% if not s.hidden %}<h4>{{ s.title }}</h4>
+{% for b in s.blocks %}{% if b.kind == 'code' %}<figure class="blk"><figcaption>{{ b.label }}</figcaption><pre>{% for seg in b.segments %}{% if seg.p %}<b class="payload">{{ seg.t }}</b>{% else %}{{ seg.t }}{% endif %}{% endfor %}</pre></figure>{% elif b.kind == 'table' %}<div class="scroll"><table class="md"><thead><tr>{% for c in b.head %}<th>{{ c }}</th>{% endfor %}</tr></thead><tbody>{% for r in b.rows %}<tr>{% for c in r %}<td>{{ c }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="text">{{ b.text }}</p>{% endif %}{% endfor %}{% endif %}
 {% endfor %}
 <h4>Evidence package</h4>
 <ul class="evidence">
