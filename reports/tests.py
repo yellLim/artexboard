@@ -271,6 +271,8 @@ class MultilingualReportTests(TestCase):
         self.assertEqual(facts('| 로그인 여부 | 否 |\n| API 인증 필요 여부 | no |'), {'login': 'N', 'api_auth': 'N'})
         self.assertEqual(facts('登录: 是'), {'login': 'Y'})
         self.assertEqual(yes_no('Maybe'), '확인 필요')
+        self.assertEqual([yes_no(v) for v in ('N/A', '해당 없음', '**N/A**', 'n/a.')], ['N/A'] * 4)
+        self.assertEqual(yes_no('확인 필요'), '확인 필요')
 
 
 def all_text(doc):

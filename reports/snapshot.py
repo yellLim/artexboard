@@ -468,20 +468,23 @@ FACTS = {
 _FACT_OF = {' '.join(words(label)): key for key, labels in FACTS.items() for label in labels}
 _YES = {'y', 'yes', 'true', '예', '네', '있음', '是', 'o'}
 _NO = {'n', 'no', 'false', '아니오', '아니요', '없음', '否', 'x'}
-_NA = {'n/a', 'na', '해당 없음', '해당없음', '不适用', '-', '–', '확인 필요', '확인필요', '需确认', 'unknown',
-       'to be confirmed', 'tbc'}
-UNKNOWN = '확인 필요'  # what the two authentication facts say when the report does not settle them
+_NA = {'n/a', 'na', '해당 없음', '해당없음', '不适用', '-', '–', 'not applicable'}
+NOT_APPLICABLE = 'N/A'  # the finding has no API or login to speak of (a TLS setting, say)
+UNKNOWN = '확인 필요'  # the records do not settle it; also what a fact the report leaves out says
 
 
 def yes_no(value):
-    """Y, N or 확인 필요 for a value written in English, Korean or Chinese. The column only holds these three, so a
-    value that is none of them (N/A, 해당 없음, a guess) is 확인 필요, 'to be checked'."""
+    """Y, N, N/A or 확인 필요 for a value written in English, Korean or Chinese. N/A is 'does not apply' (the finding
+    has no API or login to judge); anything else that is not a clear Y or N, 확인 필요 itself included, is 확인 필요,
+    'to be checked'."""
     plain = (value or '').strip().strip('*`').strip()
     v = ' '.join(plain.lower().rstrip('.。').split())
     if v in _YES:
         return 'Y'
     if v in _NO:
         return 'N'
+    if v in _NA:
+        return NOT_APPLICABLE
     return UNKNOWN
 
 
