@@ -44,7 +44,7 @@ PARTS = {
                   '关键信息', '核心信息'),
     'reproduction': ('reproduction steps', 'reproduction', 'steps to reproduce', '재현 절차', '재현 방법',
                      '재현 단계', '复现步骤', '复现'),
-    'evidence': ('evidence', '증거', '证据'),
+    'evidence': ('evidence', '증적', '증거', '证据'),
     'poc': ('poc', 'proof of concept', '개념 증명', '概念验证'),
     'root_cause': ('root cause analysis', 'root cause', '원인 분석', '근본 원인', '根因分析', '根因'),
     'remediation': ('remediation', 'recommendation', 'recommendations', 'fix', '수정 권고', '조치 권고',
@@ -456,7 +456,9 @@ def parts(md):
 
 # The facts the Word report's table shows for each finding, by the labels ARTEX may write them under.
 FACTS = {
-    'public_api': ('공개 api 여부', '공개 api', 'public api', 'publicly exposed api', '是否公开api', '公开api', '是否公开接口'),
+    # Whether reaching the API the normal way takes authentication ('login' below is whether the attack itself does).
+    'api_auth': ('api 인증 필요 여부', 'api 인증 필요', 'api 인증', 'api authentication required', 'api auth required',
+                 'api是否需要认证', '接口是否需要认证'),
     'login': ('로그인 필요 여부', '로그인 여부', '로그인 필요', 'login required', 'login', 'authentication required',
               '是否需要登录', '是否登录', '需要登录', '登录'),
     'preconditions': ('공격 사전 조건', '공격 사전조건', '사전 조건', 'attack preconditions', 'preconditions',
@@ -466,21 +468,21 @@ FACTS = {
 _FACT_OF = {' '.join(words(label)): key for key, labels in FACTS.items() for label in labels}
 _YES = {'y', 'yes', 'true', '예', '네', '있음', '是', 'o'}
 _NO = {'n', 'no', 'false', '아니오', '아니요', '없음', '否', 'x'}
-_NA = {'n/a', 'na', '해당 없음', '해당없음', '不适用', '-', '–'}
+_NA = {'n/a', 'na', '해당 없음', '해당없음', '不适用', '-', '–', '확인 필요', '확인필요', '需确认', 'unknown',
+       'to be confirmed', 'tbc'}
+UNKNOWN = '확인 필요'  # what the two authentication facts say when the report does not settle them
 
 
 def yes_no(value):
-    """Y, N or N/A for a value written in English, Korean or Chinese. The column only holds these three, so a value
-    that is none of them is N/A, 'does not apply'."""
+    """Y, N or 확인 필요 for a value written in English, Korean or Chinese. The column only holds these three, so a
+    value that is none of them (N/A, 해당 없음, a guess) is 확인 필요, 'to be checked'."""
     plain = (value or '').strip().strip('*`').strip()
     v = ' '.join(plain.lower().rstrip('.。').split())
     if v in _YES:
         return 'Y'
     if v in _NO:
         return 'N'
-    if v in _NA:
-        return 'N/A'
-    return 'N/A'
+    return UNKNOWN
 
 
 def facts(md, block=''):
@@ -503,7 +505,7 @@ def facts(md, block=''):
         key = _FACT_OF.get(' '.join(words(label.strip('*` '))))
         value = value.strip().strip('*').strip()
         if key and value and key not in out:
-            out[key] = truncate(yes_no(value) if key in ('public_api', 'login') else value, 500)
+            out[key] = truncate(yes_no(value) if key in ('api_auth', 'login') else value, 500)
     return out
 
 
@@ -554,28 +556,32 @@ def _lines(md):
     return out
 
 
-# The one line the reporter prompt has the reporter write under 증거 when every piece of evidence is already under its
-# step in the reproduction steps; the Word and HTML reports leave that section out.
-EVIDENCE_POINTER = '증거는 재현 절차의 각 Step 아래에 첨부함'
+# The one line the reporter prompt has the reporter write under 증적 when every piece of evidence is already under its
+# step in the reproduction steps; the Word and HTML reports leave that section out. The older wording is still read.
+EVIDENCE_POINTER = '증적은 재현 절차의 각 Step 아래에 첨부함'
+_OLD_POINTER = '증거는 재현 절차의 각 Step 아래에 첨부함'
 _RESPONSE = re.compile(r'^\s*(?:HTTP/\d|<\?xml|<!doctype|<html|\{|\[)', re.I)
 _PAYLOAD = re.compile(r'\*\*(.+?)\*\*')
 
 
 def is_pointer(body):
-    return re.sub(r'\s+', ' ', body or '').strip().rstrip('.。 ') == EVIDENCE_POINTER
+    """Whether a 증적 section starts with the pointer line. The Word and HTML reports leave such a section out, with
+    whatever follows the line: it maps to no step of the reproduction steps and adds nothing."""
+    first = next((ln for ln in (body or '').split('\n') if ln.strip()), '')
+    return re.sub(r'\s+', ' ', first).strip().rstrip('.。 ') in (EVIDENCE_POINTER, _OLD_POINTER)
 
 
 def block_label(info, code):
-    """PoC or 증거 for a fenced block: what its info string says (poc, evidence, 증거), else 증거 when it reads like a
+    """PoC or 증적 for a fenced block: what its info string says (poc, evidence, 증적, 증거), else 증적 when it reads like a
     response or output and PoC when it is a request, command or payload."""
     kind = info.strip().lower()
     if kind.startswith(('poc', 'payload', 'request')):
         return 'PoC'
-    if kind.startswith(('evidence', '증거', 'response', 'output')):
-        return '증거'
+    if kind.startswith(('evidence', '증적', '증거', 'response', 'output')):
+        return '증적'
     if '**' in code or not _RESPONSE.match(code):
         return 'PoC'
-    return '증거'
+    return '증적'
 
 
 def _segments(code):
@@ -629,7 +635,7 @@ def _prose(text):
 
 def blocks(body):
     """A section's text as pieces for the HTML report: {'kind': 'text', 'text'} for prose, {'kind': 'table', 'head',
-    'rows'} for a Markdown table and {'kind': 'code', 'label': PoC or 증거, 'segments'} for a fenced block, so a
+    'rows'} for a Markdown table and {'kind': 'code', 'label': PoC or 증적, 'segments'} for a fenced block, so a
     template draws the table and the block instead of their Markdown."""
     out, text, code, fence, info = [], [], [], '', ''
 
@@ -662,20 +668,25 @@ def blocks(body):
 def sections(md):
     """Split ARTEX's report Markdown at its headings. Headings inside fenced code are not split on."""
     out, body = [], []
-    cur = {'title': 'Details'}
+    cur = {'title': 'Details', 'level': 0}
+    skipping = [0]  # the level of a 증적 section left out; its subsections go with it
 
     def flush():
         text = '\n'.join(body).strip()
         if text or cur['title'] != 'Details':
+            if skipping[0] and cur['level'] <= skipping[0]:
+                skipping[0] = 0
+            hidden = bool(skipping[0])
+            if not hidden and _PART_OF.get(' '.join(words(cur['title']))) == 'evidence' and is_pointer(text):
+                hidden, skipping[0] = True, cur['level']
             body_text = truncate(text, MAX_SECTION_CHARS)
-            out.append({'title': cur['title'], 'body': body_text, 'blocks': blocks(body_text),
-                        'hidden': _PART_OF.get(' '.join(words(cur['title']))) == 'evidence' and is_pointer(body_text)})
+            out.append({'title': cur['title'], 'body': body_text, 'blocks': blocks(body_text), 'hidden': hidden})
         body.clear()
 
     for line, heading in _lines(md):
         if heading and len(out) < MAX_SECTIONS:
             flush()
-            cur = {'title': truncate(heading[1], 200)}
+            cur = {'title': truncate(heading[1], 200), 'level': heading[0]}
             continue
         body.append(line)
     flush()

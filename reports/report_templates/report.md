@@ -87,11 +87,11 @@ Goals:
 **Summary**
 
 {{ f.summary|fenced }}
-{% for s in f.sections %}
+{% for s in f.sections %}{% if not s.hidden %}
 **{{ s.title|code }}**
 
 {{ s.body|fenced }}
-{% endfor %}
+{% endif %}{% endfor %}
 **Evidence**
 
 {% if f.evidence %}- Package SHA-256 `{{ f.evidence.sha256 }}` ({{ f.evidence.size|human_bytes }}, evidence version {{ f.evidence.evidence_version }}); offline verification: {{ f.evidence.verify }}{% if f.evidence.verify_note %} ({{ f.evidence.verify_note|code }}){% endif %}

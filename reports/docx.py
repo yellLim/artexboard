@@ -11,6 +11,7 @@ same id the template already has, so the report looks the same whatever state th
 Untrusted text stays inert: Jinja2 runs sandboxed with autoescape on, every value is XML-escaped, and the blocks build
 their XML from escaped text only. Rendering is deterministic: the same snapshot and template give the same bytes."""
 
+import copy
 import io
 import re
 import unicodedata
@@ -30,7 +31,8 @@ from lxml import etree
 from markupsafe import Markup, escape
 
 from .inputs import FIELDS, image_size
-from .snapshot import EVIDENCE_POINTER, PARTS, TIME_FORMAT, ReportError, block_label as _block_label, is_pointer as _is_pointer
+from .snapshot import (EVIDENCE_POINTER, PARTS, TIME_FORMAT, UNKNOWN, ReportError, _rank, block_label as _block_label,
+                       is_pointer as _is_pointer)
 
 MAX_DOCX_BYTES = 32 << 20
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -53,7 +55,7 @@ INPUT_NEEDED_FILL = 'FFF2CC'
 COVER_ACCENT = '254B80'
 COVER_FONT = 'Malgun Gothic Semilight'
 COVER_INDENT = 160  # twentieths of a point: logo, title and date line up slightly inside the rules
-CLIENT_LOGO = (8.5, 1.6)  # width, maximum height
+CLIENT_LOGO = (5.0, 3.0)  # exactly 5 cm wide; the height follows the picture
 PERFORMER_LOGO = (5.0, 3.0)  # exactly 5 cm wide; the height follows the picture
 PERFORMER_TOP_MM = 225  # from the top of the page
 HEADER_LOGO = (3.6, 1.4)  # the client logo in the page header: width, maximum height
@@ -124,7 +126,7 @@ STYLES = (
      '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>',
      '<w:sz w:val="4"/><w:szCs w:val="4"/>'),
     ('ABCoverTitle', 'Artexboard Cover Title', 'paragraph',
-     f'<w:keepNext/><w:keepLines/><w:spacing w:before="0" w:after="0" w:line="780" w:lineRule="exact"/>'
+     f'<w:spacing w:before="0" w:after="0" w:line="780" w:lineRule="exact"/>'
      f'<w:ind w:left="{COVER_INDENT}"/>',
      f'{_fonts(COVER_FONT, COVER_FONT)}<w:color w:val="{COVER_ACCENT}"/><w:spacing w:val="-30"/>'
      '<w:sz w:val="56"/><w:szCs w:val="56"/>'),
@@ -583,6 +585,25 @@ def summary_text(s):
 OTHER = '기타'  # what a finding is listed under when no checklist item was chosen for it
 
 
+def in_item_order(snapshot):
+    """A copy of the snapshot whose findings run by severity (the order they already have) and, within one severity,
+    by the checklist item chosen for them, in the checklist's own order, those without an item last. Findings of one
+    item keep their order, so they sit together and get (1), (2) and so on. Only the Word report reorders; the
+    snapshot itself, and so the HTML and Markdown reports, is left as it is."""
+    cl, choices = snapshot.get('checklist'), snapshot.get('choices') or {}
+    count = len(cl['items']) if cl else 0
+
+    def position(f):
+        c = choices.get(f['id'])
+        item = c['item'] if c and c['item'] is not None else None
+        return item if item is not None and item < count else count
+
+    ordered = sorted(snapshot['findings'], key=lambda f: (_rank(f['severity']), position(f)))
+    out = copy.copy(snapshot)
+    out['findings'] = ordered
+    return out
+
+
 def finding_items(s):
     """For each finding, the name of the checklist item the person chose for it, or None."""
     cl, choices = s.get('checklist'), s.get('choices') or {}
@@ -822,7 +843,7 @@ def image_slot(field, images, part, size, align='left', floating=''):
     if data and part is not None:
         run, _ = _image_run(part, data, width_cm, height_cm)
         para = _para('ABSlot', run, extra_ppr=f'<w:jc w:val="{align}"/>')
-        borders, shd, rule = '', '', 'atLeast'
+        borders, shd, rule = '', '', ''  # the row is as tall as the picture
     else:
         para = _para('ABInputNeeded', _run(f'{_needed_label(field)} · 가로 {width_cm:g}cm'))
         borders = '<w:tcBorders>' + ''.join(
@@ -839,7 +860,7 @@ def image_slot(field, images, part, size, align='left', floating=''):
             f'<w:tblLayout w:type="fixed"/><w:tblCellMar>{zero}</w:tblCellMar>'
             f'<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" '
             f'w:noVBand="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="{w}"/></w:tblGrid>'
-            f'<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="{h}" w:hRule="{rule}"/></w:trPr>'
+            f'<w:tr><w:trPr><w:cantSplit/>' + (f'<w:trHeight w:val="{h}" w:hRule="{rule}"/>' if rule else '') + '</w:trPr>'
             f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{borders}{shd}<w:vAlign w:val="center"/></w:tcPr>'
             f'{para}</w:tc></w:tr></w:tbl>')
 
@@ -919,7 +940,7 @@ def cover(s, images, part):
     floating = (f'<w:tblpPr w:leftFromText="0" w:rightFromText="0" w:vertAnchor="page" w:horzAnchor="page" '
                 f'w:tblpXSpec="center" w:tblpY="{performer_y}"/>')
     return ''.join([
-        _para('ABCoverRule', extra_ppr='<w:spacing w:before="820" w:after="360"/>'),
+        _para('ABCoverRule', extra_ppr='<w:spacing w:before="253" w:after="360"/>'),
         image_slot('client_logo', images, part, CLIENT_LOGO),
         *_cover_name(s),
         _para('ABCoverTitle', _run('취약점 점검 결과보고서')),
@@ -1272,11 +1293,11 @@ def _facts_table(f):
     got = f.get('facts') or {}
     # ARTEX gave none of the four: the table only shows the defaults, so it is half the width, its two columns equal and
     # its values centred.
-    bare = not any(got.get(k) for k in ('public_api', 'login', 'preconditions', 'impact'))
+    bare = not any(got.get(k) for k in ('api_auth', 'login', 'preconditions', 'impact'))
     widths = [(TEXT_WIDTH - 200) // 4] * 2 if bare else [2000, TEXT_WIDTH - 200 - 2000]
     rule = lambda side: f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="{FACTS_RULE}"/>'
-    items = [('공개 API 여부', (f.get('facts') or {}).get('public_api') or 'N/A'),  # not stated: does not apply
-             ('로그인 필요 여부', (f.get('facts') or {}).get('login') or 'N/A'),
+    items = [('API 인증 필요 여부', (f.get('facts') or {}).get('api_auth') or UNKNOWN),  # not stated: to be checked
+             ('로그인 필요 여부', (f.get('facts') or {}).get('login') or UNKNOWN),
              ('공격 사전 조건', _fact(f, 'preconditions')), ('영향도', _fact(f, 'impact'))]
     label = lambda text: (_para('ABTableCentre', _run(text, '<w:b/><w:color w:val="404040"/>')), '', FACTS_FILL)
     value_style = 'ABTableCentre' if bare else 'ABTableText'
@@ -1303,7 +1324,7 @@ def _evidence_area(f):
     """The evidence and PoC sections of the report, each in a box of its own under the steps. The evidence section
     that only points at the steps has nothing to show, so it gets no box."""
     out = ''
-    for key, label in (('evidence', '증거'), ('poc', 'PoC')):
+    for key, label in (('evidence', '증적'), ('poc', 'PoC')):
         body = _part(f, key)
         if key == 'evidence' and _is_pointer(body):
             continue
@@ -1317,19 +1338,22 @@ _URLISH = re.compile(r'(?:https?://|/)\S')
 
 
 def _scope_urls(f):
-    """(url, parameters) for each line of the 영향 범위 section that names a URL or path, with its parameters when
-    the line says '파라미터: a, b'. Other lines are not URLs."""
+    """(url, parameters) for each line of the 영향 범위 section that names a URL or path. The parameters are only the
+    names in that URL's query string (`/api/orders?id=1&sort=x` gives id, sort), and the URL is shown without the
+    query; a '파라미터: ...' note on the line is not read. Other lines are not URLs."""
     out = []
     for line in _part(f, 'affected_scope').splitlines():
         line = line.strip().lstrip('-*+•').strip()
-        params = ''
         m = _PARAM_MARK.search(line)
         if m:
-            params, line = m.group(1).strip(' `*'), line[:m.start()]
+            line = line[:m.start()]
         url = line.strip(' `*|;,—–-')
         if _URLISH.match(url.lstrip('`')) or re.search(r'https?://', url):
             m2 = re.search(r'(?:https?://|/)[^\s`]+', url)
-            out.append((m2.group(0).rstrip('.,;)') if m2 else url, params))
+            full = (m2.group(0).rstrip('.,;)') if m2 else url)
+            parts = urlsplit(full)
+            params = ', '.join(dict.fromkeys(k for k, _ in parse_qsl(parts.query, keep_blank_values=True)))
+            out.append((full.split('?', 1)[0].split('#', 1)[0], params))
     return out
 
 
@@ -1674,6 +1698,7 @@ class DocxReport:
         return tpl
 
     def render(self, snapshot, data_sha256):
+        snapshot = in_item_order(snapshot)
         tpl = self._open()
         apply_styles(tpl.docx)
         _hide_header_tags(tpl.docx)

@@ -220,11 +220,12 @@ KO_REPORT = """# 취약점 이름
 ## 영향 및 위험도
 중간 위험입니다.
 ## 영향 범위
-- https://shop.example.test/api/login | 파라미터: id, pw
-- `/api/v2/orders` 파라미터: orderId
+- https://shop.example.test/api/login?id=1&pw=2
+- `/api/v2/orders?orderId=7` 응답 헤더: X-Debug
+- /api/v2/health | 파라미터: ignored
 ## 핵심 정보
-- 공개 API 여부: 예
-- 로그인 필요 여부: N/A
+- API 인증 필요 여부: 예
+- 로그인 필요 여부: 확인 필요
 - 공격 사전 조건: 동일 네트워크
 - 영향도: 중간자 공격으로 세션 탈취 가능
 ## 재현 절차
@@ -233,7 +234,7 @@ Step 2. 다음 요청을 보낸다.
 ```
 GET /api/login?id=**' OR 1=1--**
 ```
-## 증거
+## 증적
 ### E-01 — 응답
 ```
 HTTP/1.1 200
@@ -265,11 +266,11 @@ class MultilingualReportTests(TestCase):
     def test_facts(self):
         from .snapshot import facts, yes_no
         got = facts(KO_REPORT, parts(KO_REPORT)['key_facts'])
-        self.assertEqual(got, {'public_api': 'Y', 'login': 'N/A', 'preconditions': '동일 네트워크',
+        self.assertEqual(got, {'api_auth': 'Y', 'login': '확인 필요', 'preconditions': '동일 네트워크',
                                'impact': '중간자 공격으로 세션 탈취 가능'})
-        self.assertEqual(facts('| 로그인 여부 | 否 |\n| 공개 API 여부 | no |'), {'login': 'N', 'public_api': 'N'})
+        self.assertEqual(facts('| 로그인 여부 | 否 |\n| API 인증 필요 여부 | no |'), {'login': 'N', 'api_auth': 'N'})
         self.assertEqual(facts('登录: 是'), {'login': 'Y'})
-        self.assertEqual(yes_no('Maybe'), 'N/A')
+        self.assertEqual(yes_no('Maybe'), '확인 필요')
 
 
 def all_text(doc):
@@ -302,15 +303,18 @@ class FindingTableTests(TempDataMixin, TestCase):
         cells = table_paragraphs(doc.tables)
         text = '\n'.join(cells)
         self.assertIn(f'[ARTEX task {snap["run"]["task_id"]}] #{snap["findings"][0]["id"]} Login TLS', text)
-        for want in ('취약점 설명', '로그인 API가 TLS 1.1을 허용합니다.', '공개 API 여부', '로그인 필요 여부', '공격 사전 조건',
+        for want in ('취약점 설명', '로그인 API가 TLS 1.1을 허용합니다.', 'API 인증 필요 여부', '로그인 필요 여부', '공격 사전 조건',
                      '동일 네트워크', '영향도', '중간자 공격으로 세션 탈취 가능', 'https://shop.example.test/api/login',
                      'id, pw', '/api/v2/orders', 'orderId', 'Step 1.', 'Step 2.', 'TLS 1.2 이상만 허용'):
             self.assertIn(want, text)
+        self.assertNotIn('?id=1', text)         # the URL is shown without its query
+        self.assertNotIn('X-Debug', text)       # only the URL's query names are parameters
+        self.assertNotIn('ignored', text)
         shapes = all_text(doc)
-        for want in ('PoC', '증거', 'E-01'):
+        for want in ('PoC', '증적', 'E-01'):
             self.assertIn(want, shapes)
         self.assertIn('Y', cells)
-        self.assertIn('N/A', cells)
+        self.assertIn('확인 필요', cells)
         # The payload is bold red, and the markers are gone.
         self.assertIn('<w:color w:val="C00000"/>', xml)
         self.assertNotIn("**' OR", xml)
@@ -342,7 +346,7 @@ class FindingTableTests(TempDataMixin, TestCase):
         md = '| 항목 | 값 |\n|---|---|\n| 메일 | kim.minsu@example.com |\n| 번호 | 1 |\n\n끝'
         for ruled in (False, True):  # the rounded shape, and the ruled paragraphs a long box falls back to
             with patch.object(docx_module, 'ROUNDED', not ruled):
-                xml = docx_module._box('증거', docx_module._box_lines(md))
+                xml = docx_module._box('증적', docx_module._box_lines(md))
             self.assertEqual(xml.count('<w:tbl>'), 1)
             table = xml[xml.index('<w:tbl>'):xml.index('</w:tbl>')]
             self.assertNotIn('<w:shd', table)  # no fill: only the rules
@@ -351,7 +355,7 @@ class FindingTableTests(TempDataMixin, TestCase):
             self.assertNotIn('kim.minsu', xml)
             self.assertEqual(table.count('<w:tr>'), 3)
             self.assertIn('끝', xml)
-        self.assertIn('<wps:txbx><w:txbxContent>', docx_module._box('증거', docx_module._box_lines(md)))
+        self.assertIn('<wps:txbx><w:txbxContent>', docx_module._box('증적', docx_module._box_lines(md)))
 
     def test_a_facts_table_with_nothing_in_it_is_half_width_with_equal_centred_columns(self):
         from .docx import _facts_table
@@ -360,7 +364,7 @@ class FindingTableTests(TempDataMixin, TestCase):
         self.assertEqual(grid[0], grid[1])
         self.assertAlmostEqual(sum(grid) / (docx_module.TEXT_WIDTH - 200), 0.5, places=1)
         self.assertEqual(bare.count('w:val="ABTableCentre"'), 8)  # labels and values
-        full = _facts_table({'facts': {'public_api': 'Y'}})
+        full = _facts_table({'facts': {'api_auth': 'Y'}})
         self.assertNotEqual(sum(int(w) for w in re.findall(r'<w:gridCol w:w="(\d+)"/>', full)), sum(grid))
         self.assertEqual(full.count('w:val="ABTableCentre"'), 4)
 
@@ -368,15 +372,23 @@ class FindingTableTests(TempDataMixin, TestCase):
         from .snapshot import EVIDENCE_POINTER, blocks, sections
         got = blocks('Step 1. a\n```poc\nGET /?q=**x**\n```\nStep 2. b\n```evidence\nHTTP/1.1 200 OK\n```')
         self.assertEqual([b['kind'] for b in got], ['text', 'code', 'text', 'code'])
-        self.assertEqual([b.get('label') for b in got if b['kind'] == 'code'], ['PoC', '증거'])
+        self.assertEqual([b.get('label') for b in got if b['kind'] == 'code'], ['PoC', '증적'])
         self.assertEqual(got[1]['segments'], [{'t': 'GET /?q=', 'p': False}, {'t': 'x', 'p': True}])
         self.assertNotIn('```', str(got))
         tab = blocks('앞\n| 항목 | 값 |\n|---|:--:|\n| a | 1 |\n| b |\n끝')
         self.assertEqual([b['kind'] for b in tab], ['text', 'table', 'text'])
         self.assertEqual((tab[1]['head'], tab[1]['rows']), (['항목', '값'], [['a', '1'], ['b', '']]))
-        secs = sections('## 증거\n' + EVIDENCE_POINTER + '.\n## 수정 권고\nfix')
+        secs = sections('## 증적\n' + EVIDENCE_POINTER + '.\n## 수정 권고\nfix')
         self.assertEqual([s['hidden'] for s in secs], [True, False])
-        self.assertFalse(sections('## 증거\nreal log')[0]['hidden'])
+        self.assertFalse(sections('## 증적\nreal log')[0]['hidden'])
+        # A 증적 section that starts with the line goes whole, with its subsections; the next section stays.
+        gone = sections('## 증적\n증적은 재현 절차의 각 Step 아래에 첨부함.\n### E-01\n로그\n## 수정 권고\nfix')
+        self.assertEqual([s['hidden'] for s in gone], [True, True, False])
+        # The line further down, after other text, is not a pointer.
+        self.assertFalse(sections('## 증적\n실제 로그\n증적은 재현 절차의 각 Step 아래에 첨부함.')[0]['hidden'])
+        # Reports and pointer lines written before the rename are still read.
+        old = sections('## 증거\n증거는 재현 절차의 각 Step 아래에 첨부함.\n## 수정 권고\nfix')
+        self.assertEqual([s['hidden'] for s in old], [True, False])
 
     def test_the_evidence_pointer_line_gets_no_box(self):
         from .docx import EVIDENCE_POINTER, _evidence_area
@@ -385,18 +397,18 @@ class FindingTableTests(TempDataMixin, TestCase):
         self.assertIn('실제 증거', _evidence_area({'part': {'evidence': '실제 증거 로그', 'poc': ''}}))
         self.assertIn('PoC', _evidence_area({'part': {'evidence': EVIDENCE_POINTER, 'poc': 'curl x'}}))
 
-    def test_public_api_and_login_default_to_not_applicable(self):
+    def test_api_auth_and_login_default_to_not_applicable(self):
         _, doc, _ = self.table_text('## 개요\n설명\n## 재현 절차\nStep 1. x')
         cells = table_paragraphs(doc.tables)
-        i = cells.index('공개 API 여부')
-        self.assertEqual(cells[i + 1], 'N/A')
-        self.assertEqual(cells[cells.index('로그인 필요 여부') + 1], 'N/A')
+        i = cells.index('API 인증 필요 여부')
+        self.assertEqual(cells[i + 1], '확인 필요')
+        self.assertEqual(cells[cells.index('로그인 필요 여부') + 1], '확인 필요')
         self.assertEqual(cells[cells.index('영향도') + 1], '-')
 
     def test_markdown_is_applied_or_gone_and_nothing_says_empty(self):
         md = ('## 개요\n**중요** 내용 `code` [링크](http://x.test)\n'
               '## 수정 권고\n### 단기\n- 항목\n\n| 구분 | 조치 |\n|---|---|\n| 단기 | 허용 목록 |\n'
-              '## 증거\n### E-01\n| a | b |\n|---|---|\n| 1 | 2 |\n**굵게**\n'
+              '## 증적\n### E-01\n| a | b |\n|---|---|\n| 1 | 2 |\n**굵게**\n'
               '## 재현 절차\n**Step 1.** 시작\nStep 2. 끝\n')
         snap, doc, xml = self.table_text(md)
         text = all_text(doc)
@@ -415,6 +427,24 @@ class FindingTableTests(TempDataMixin, TestCase):
         text = '\n'.join(p.text for t in doc.tables for c in t._cells for p in c.paragraphs)
         for want in ('登录接口存在注入。', 'https://shop.example.test/api/login', 'Step 1.', '使用参数化查询'):
             self.assertIn(want, text)
+
+
+class ItemOrderTests(TestCase):
+    def test_same_severity_findings_group_by_checklist_item(self):
+        snap = {'checklist': {'items': [{'name': 'A'}, {'name': 'B'}, {'name': 'C'}]},
+                'choices': {'f1': {'item': 2}, 'f2': {'item': 0}, 'f3': {'item': 2}, 'f4': {'item': None},
+                            'f5': {'item': 0}, 'f6': {'item': 1}},
+                'findings': [{'id': 'f1', 'severity': 'high'}, {'id': 'f2', 'severity': 'high'},
+                             {'id': 'f3', 'severity': 'high'}, {'id': 'f4', 'severity': 'high'},
+                             {'id': 'f5', 'severity': 'medium'}, {'id': 'f6', 'severity': 'high'}]}
+        out = docx_module.in_item_order(snap)
+        self.assertEqual([f['id'] for f in out['findings']], ['f2', 'f6', 'f1', 'f3', 'f4', 'f5'])
+        self.assertEqual([f['id'] for f in snap['findings']], ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'])  # input untouched
+        self.assertEqual(docx_module.finding_labels(out), ['A (1)', 'B', 'C (1)', 'C (2)', '기타', 'A (2)'])
+
+    def test_without_checklist_the_order_stays(self):
+        snap = {'findings': [{'id': 'a', 'severity': 'low'}, {'id': 'b', 'severity': 'low'}]}
+        self.assertEqual([f['id'] for f in docx_module.in_item_order(snap)['findings']], ['a', 'b'])
 
 
 class PartsTests(TestCase):
@@ -699,10 +729,10 @@ class DocxTests(TempDataMixin, TestCase):
         self.assertNotIn('조치를 권고합니다.', xml)
         self.assertIn('취약점 점검 결과보고서', xml)
         self.assertNotIn('필요]', xml)
-        # A wide logo keeps the slot width (8.5 cm, 0.85 cm high); a taller one is held to the slot height (1.6 cm).
-        self.assertIn('cx="3060000" cy="306000"', xml)
+        # A wide logo keeps the slot width (5 cm, 0.5 cm high); a taller one is held to the slot height (3 cm).
+        self.assertIn('cx="1800000" cy="180000"', xml)
         tall, _ = publish(run, 'alice', draft=True, inputs=ReportInputs(client_logo=png_bytes(10, 40)))
-        self.assertIn('cy="576000"', zipfile.ZipFile(io.BytesIO(self.rendered(tall))).read('word/document.xml').decode())
+        self.assertIn('cy="1080000"', zipfile.ZipFile(io.BytesIO(self.rendered(tall))).read('word/document.xml').decode())
         # Inputs are part of the data: changing one gives another report.
         other, _ = publish(run, 'alice', inputs=ReportInputs(finding_choices=full_for(run).finding_choices, checklist=FULL.checklist, site_name='Other', client_name='c', opinion='x', client_logo=png_bytes(1, 1), performer_logo=png_bytes(1, 1)))
         self.assertNotEqual(other.report_id, report.report_id)
